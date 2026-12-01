@@ -1166,6 +1166,10 @@ namespace BalulaMoto.EditorTools
                 }
             }
 
+            // ---------------- Arbres des vrais espaces verts (natural=tree, bois, parcs) ----------------
+            int treesFromNodes = 0, treesFromGreen = 0;
+            ScatterGreenTrees(d, carriage, carriageHw, buildingSpots, ref treesFromNodes, ref treesFromGreen);
+
             // ---------------- Eau, verdure ----------------
             foreach (OsmWay w in d.Ways) AddArea(d, w, w.Tags, areas, ref areaCount);
             foreach (OsmRelation rel in d.Relations)
@@ -1652,6 +1656,7 @@ namespace BalulaMoto.EditorTools
                   .Append(greenAreas.Count).Append(").\n");
             report.Append(roadCount).Append(" routes, ").Append(buildingCount).Append(" bâtiments, ").Append(areaCount).Append(" surfaces (eau/verdure), ").Append(places.Count).Append(" lieux, ").Append(paths.Count).Append(" boucles de circulation, ").Append(walks.Count).Append(" trottoirs.\n");
             report.Append("Couleurs de la carte : toits colorés d'après OpenStreetMap : ").Append(roofFromTag).Append(" par roof:colour et ").Append(roofFromMaterial).Append(" par roof:material (les autres gardent le marron par défaut) ; murs colorés d'après building:colour : ").Append(wallFromTag).Append(".\n");
+            report.Append("Arbres des espaces verts : ").Append(treesFromNodes).Append(" arbres étiquetés (natural=tree) posés à leur place et ").Append(treesFromGreen).Append(" semés dans les bois et parcs de la carte.\n");
             report.Append("Lieux de référence :\n").Append(string.Join("\n", refsReport.ToArray()));
             iw.report = report.ToString();
             AssetDatabase.SaveAssets();
@@ -2196,6 +2201,130 @@ namespace BalulaMoto.EditorTools
         }
 
         /// <summary>Espace vert fermé (pas l'eau) pour reconnaître la bande verte du boulevard Lumumba.</summary>
+        /// <summary>Arbres des vrais espaces verts : chaque arbre étiqueté (natural=tree) est posé à sa place,
+        /// et les bois (natural=wood, landuse=forest) et les parcs (leisure=park/garden, landuse=grass/meadow)
+        /// sont semés d'arbres, hors chaussées et hors bâtiments. Tirages stables par objet.</summary>
+        private void ScatterGreenTrees(OsmData d, Dictionary<long, List<Vector4>> carriage, Dictionary<long, List<float>> carriageHw,
+                                       List<Vector3> buildingSpots, ref int fromNodes, ref int fromGreen)
+        {
+            // Index spatial des bâtiments (cases de 100 m) pour éviter les arbres dans les maisons
+            Dictionary<long, List<Vector3>> bGrid = new Dictionary<long, List<Vector3>>();
+            foreach (Vector3 b in buildingSpots)
+            {
+                long k = ((long)Mathf.FloorToInt(b.x / 100f) << 32) ^ (uint)Mathf.FloorToInt(b.z / 100f);
+                List<Vector3> l;
+                if (!bGrid.TryGetValue(k, out l)) { l = new List<Vector3>(); bGrid[k] = l; }
+                l.Add(b);
+            }
+
+            // 1) Arbres étiquetés un par un
+            foreach (KeyValuePair<long, OsmNode> kv in d.Nodes)
+            {
+                OsmNode n = kv.Value;
+                string v;
+                if (n.Tags == null || !n.Tags.TryGetValue("natural", out v) || v != "tree") continue;
+                if (!InRange(n.P)) continue;
+                if (RoadClearance(carriage, carriageHw, n.P) < 2.5f) continue;
+                if (NearBuilding(bGrid, n.P)) continue;
+                float h = 5.2f;
+                string hv;
+                float hf;
+                System.Random nr = new System.Random((int)(kv.Key % 1000003));
+                if (n.Tags.TryGetValue("height", out hv) && float.TryParse(hv.Replace("m", "").Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out hf) && hf > 2f && hf < 30f) h = hf;
+                else h = 5.2f + (float)nr.NextDouble() * 2.6f;
+                treeSpots.Add(new Vector3(n.P.x, h, n.P.y));
+                fromNodes++;
+            }
+
+            // 2) Semis dans les bois et les parcs (chemins et relations multipolygones compris)
+            int greenBudget = 3000;
+            foreach (OsmWay w in d.Ways)
+            {
+                if (fromGreen >= greenBudget) break;
+                float density = GreenTreeDensity(w.Tags);
+                if (density <= 0f) continue;
+                if (w.Refs.Count < 4 || w.Refs[0] != w.Refs[w.Refs.Count - 1]) continue;
+                bool complete;
+                List<Vector2> pts = Points(d, w, out complete);
+                if (!complete || pts.Count < 4) continue;
+                fromGreen += ScatterTreesInPolygon(pts, density, (int)(w.Id % 1000003) + 17, carriage, carriageHw, bGrid, greenBudget - fromGreen);
+            }
+            foreach (OsmRelation rel in d.Relations)
+            {
+                if (fromGreen >= greenBudget) break;
+                float density = GreenTreeDensity(rel.Tags);
+                if (density <= 0f || !IsArea(rel.Tags)) continue;
+                foreach (OsmMember m in rel.Members)
+                {
+                    OsmWay w;
+                    if (m.Type != "way" || m.Role != "outer" || !d.WayById.TryGetValue(m.Ref, out w)) continue;
+                    bool complete;
+                    List<Vector2> pts = Points(d, w, out complete);
+                    if (!complete || pts.Count < 4) continue;
+                    fromGreen += ScatterTreesInPolygon(pts, density, (int)(rel.Id % 1000003) + 31, carriage, carriageHw, bGrid, greenBudget - fromGreen);
+                    if (fromGreen >= greenBudget) break;
+                }
+            }
+        }
+
+        /// <summary>Densité d'arbres (par m²) d'un espace vert, 0 si ce n'est pas un espace à semer.</summary>
+        private static float GreenTreeDensity(Dictionary<string, string> tags)
+        {
+            string v;
+            if (tags.TryGetValue("natural", out v) && (v == "wood" || v == "scrub")) return 1f / 25f;
+            if (tags.TryGetValue("landuse", out v) && v == "forest") return 1f / 25f;
+            if (tags.TryGetValue("leisure", out v) && (v == "park" || v == "garden")) return 1f / 400f;
+            if (tags.TryGetValue("landuse", out v) && (v == "grass" || v == "meadow" || v == "recreation_ground" || v == "cemetery")) return 1f / 400f;
+            return 0f;
+        }
+
+        /// <summary>Sème des arbres dans un polygone vert (rejet : hors polygone, chaussée, bâtiment).</summary>
+        private int ScatterTreesInPolygon(List<Vector2> pts, float density, int seed,
+                                          Dictionary<long, List<Vector4>> carriage, Dictionary<long, List<float>> carriageHw,
+                                          Dictionary<long, List<Vector3>> bGrid, int budget)
+        {
+            if (pts[0] == pts[pts.Count - 1]) pts.RemoveAt(pts.Count - 1);
+            if (Triangulator.Area(pts) < 0f) pts.Reverse();
+            Vector2 mn = pts[0], mx = pts[0];
+            foreach (Vector2 p in pts) { mn = Vector2.Min(mn, p); mx = Vector2.Max(mx, p); }
+            float area = 0f;
+            for (int i = 0, j = pts.Count - 1; i < pts.Count; j = i++) area += (pts[j].x + pts[i].x) * (pts[j].y - pts[i].y);
+            area = Mathf.Abs(area) * 0.5f;
+            int wanted = Mathf.Clamp(Mathf.RoundToInt(area * density), 0, Mathf.Min(400, budget));
+            if (wanted <= 0) return 0;
+            System.Random rnd = new System.Random(seed);
+            int placed = 0;
+            for (int attempt = 0; attempt < wanted * 12 && placed < wanted; attempt++)
+            {
+                Vector2 q = new Vector2(Mathf.Lerp(mn.x, mx.x, (float)rnd.NextDouble()), Mathf.Lerp(mn.y, mx.y, (float)rnd.NextDouble()));
+                if (SignedPoly(pts, q) > -1.5f) continue; // dans le polygone, à 1,5 m du bord
+                if (!InRange(q)) continue;
+                if (RoadClearance(carriage, carriageHw, q) < 2.5f) continue;
+                if (NearBuilding(bGrid, q)) continue;
+                treeSpots.Add(new Vector3(q.x, 5.2f + (float)rnd.NextDouble() * 2.6f, q.y));
+                placed++;
+            }
+            return placed;
+        }
+
+        private static bool NearBuilding(Dictionary<long, List<Vector3>> bGrid, Vector2 p)
+        {
+            int cx = Mathf.FloorToInt(p.x / 100f), cz = Mathf.FloorToInt(p.y / 100f);
+            for (int dz = -1; dz <= 1; dz++)
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    long k = ((long)(cx + dx) << 32) ^ (uint)(cz + dz);
+                    List<Vector3> l;
+                    if (!bGrid.TryGetValue(k, out l)) continue;
+                    foreach (Vector3 b in l)
+                    {
+                        float ddx = p.x - b.x, ddz = p.y - b.z, r = b.y + 1.5f;
+                        if (ddx * ddx + ddz * ddz < r * r) return true;
+                    }
+                }
+            return false;
+        }
+
         private void GreenPolygon(OsmData d, OsmWay w, Dictionary<string, string> tags, GreenAreas greens)
         {
             if (!IsArea(tags) || w.Refs.Count < 4 || w.Refs[0] != w.Refs[w.Refs.Count - 1]) return;
