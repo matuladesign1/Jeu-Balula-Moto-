@@ -189,21 +189,22 @@ namespace BalulaMoto.Runtime
             UIKit.Place(title.rectTransform, new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(28f, -10f), new Vector2(500f, 60f));
             Button close = UIKit.Button(panel.transform, "Valider", UIKit.Green, Color.white, 28, () => ui.Close(this));
             UIKit.Place((RectTransform)close.transform, new Vector2(1f, 1f), new Vector2(1f, 1f), new Vector2(-18f, -12f), new Vector2(200f, 64f));
-            RectTransform list;
-            RectTransform view = UIKit.ScrollList(panel.transform, out list);
-            UIKit.Stretch(view, 18, 90, 18, 18);
-            Button random = UIKit.Button(list, "Au hasard (selon la course)", UIKit.PanelLight, Color.white, 26, () => Choose(""));
-            UIKit.Size(random, 84f);
+            // Liste fixe, sans défilement : 13 choix à 52 px tiennent sur un seul écran.
+            RectTransform list = UIKit.Rect(panel.transform, "Chauffeurs");
+            UIKit.Stretch(list, 18, 90, 18, 18);
+            UIKit.VList(list, 8f, 0);
+            Button random = UIKit.Button(list, "Au hasard (selon la course)", UIKit.PanelLight, Color.white, 24, () => Choose(""));
+            UIKit.Size(random, 52f);
             buttons.Add(random);
             foreach (string[] c in HumanLibrary.DriverChoices)
             {
                 string id = c[0];
-                Button b = UIKit.Button(list, c[1], UIKit.PanelLight, Color.white, 26, () => Choose(id));
-                UIKit.Size(b, 84f);
+                Button b = UIKit.Button(list, c[1], UIKit.PanelLight, Color.white, 24, () => Choose(id));
+                UIKit.Size(b, 52f);
                 buttons.Add(b);
             }
             Text note = UIKit.Label(list, "Personnages 3D : Microsoft Rocketbox (licence MIT).", 18, UIKit.TextDim, TextAnchor.MiddleCenter);
-            UIKit.Size(note, 50f);
+            UIKit.Size(note, 40f);
         }
 
         private void Choose(string id)
@@ -343,28 +344,32 @@ namespace BalulaMoto.Runtime
 
         protected override void Build()
         {
+            // Pause pro : aucun défilement. Une grille fixe de gros boutons,
+            // comme dans les grands jeux : Reprendre en grand en haut, puis
+            // 2 colonnes, puis Quitter en bas. Tout tient sur un seul écran.
             Frame("Pause", 1000, 1000, true);
-            RectTransform list;
-            RectTransform view = UIKit.ScrollList(content, out list);
-            UIKit.Stretch(view, 0, 0, 0, 0);
-            info = UIKit.Label(list, "", 24, UIKit.TextDim, TextAnchor.MiddleCenter);
-            UIKit.Size(info, 70f);
-            Add(list, "Reprendre", UIKit.Green, () => ui.Close(this));
-            Add(list, "Missions", UIKit.PanelLight, () => { ui.Close(this); ui.OpenMissions(); });
-            Add(list, "Finances et documents", UIKit.PanelLight, () => { ui.Close(this); ui.OpenFinances(); });
-            Add(list, "Provinces et voyages", UIKit.PanelLight, () => { ui.Close(this); ui.OpenProvinces(); });
-            Add(list, "Garage", UIKit.PanelLight, () => { ui.Close(this); ui.OpenGarage(); });
-            Add(list, "Magasin (livraison au garage)", UIKit.PanelLight, () => { ui.Close(this); ui.OpenShop(); });
-            Add(list, "Paramètres", UIKit.PanelLight, () => ui.Open(ui.Settings));
-            Add(list, "Sauvegarder", UIKit.PanelLight, () => { BalulaGame.Instance.Save(); ui.Toast("Partie sauvegardée."); });
-            Add(list, "Menu principal", UIKit.PanelLight, () => BalulaGame.Instance.ReturnToMenu());
-            Add(list, "Quitter le jeu", UIKit.Red, () => BalulaGame.Instance.Quit());
+            UIKit.VList(content, 14f, 0);
+            info = UIKit.Label(content, "", 24, UIKit.TextDim, TextAnchor.MiddleCenter);
+            UIKit.Size(info, 64f);
+            Button resume = UIKit.Button(content, "▶  REPRENDRE", UIKit.Green, Color.white, 38, () => ui.Close(this));
+            UIKit.Size(resume, 104f);
+            AddRow("Missions", () => { ui.Close(this); ui.OpenMissions(); },
+                   "Finances et documents", () => { ui.Close(this); ui.OpenFinances(); });
+            AddRow("Provinces et voyages", () => { ui.Close(this); ui.OpenProvinces(); },
+                   "Garage", () => { ui.Close(this); ui.OpenGarage(); });
+            AddRow("Magasin", () => { ui.Close(this); ui.OpenShop(); },
+                   "Paramètres", () => ui.Open(ui.Settings));
+            AddRow("Sauvegarder", () => { BalulaGame.Instance.Save(); ui.Toast("Partie sauvegardée."); },
+                   "Menu principal", () => BalulaGame.Instance.ReturnToMenu());
+            Button quit = UIKit.Button(content, "QUITTER LE JEU", UIKit.Red, Color.white, 34, () => BalulaGame.Instance.Quit());
+            UIKit.Size(quit, 96f);
         }
 
-        private static void Add(RectTransform list, string label, Color bg, UnityAction a)
+        private void AddRow(string left, UnityAction leftAction, string right, UnityAction rightAction)
         {
-            Button b = UIKit.Button(list, label, bg, Color.white, 34, a);
-            UIKit.Size(b, 92f);
+            RectTransform row = UIKit.Row(content, 96f, 16f);
+            UIKit.Button(row, left, UIKit.PanelLight, Color.white, 30, leftAction);
+            UIKit.Button(row, right, UIKit.PanelLight, Color.white, 30, rightAction);
         }
 
         public override void Refresh()
