@@ -97,20 +97,24 @@ namespace BalulaMoto.Runtime
         private Button favButton, buyButton, viewButton, compareButton;
         private string selectedCategory = VehicleCategory.MotoTaxiEconomique.ToString();
         private VehicleDef selected;
+        private int catPage;
         private bool showing3D, comparing;
 
         protected override void Build()
         {
             Frame("Magasin", 1820, 1000, true);
+            // Catégories par boutons paginés, jamais en défilement : 6 par page, flèches ‹ › en bas.
             Image catBox = UIKit.Box(content, "Categories", UIKit.Bg);
             UIKit.TopLeft(catBox.rectTransform, 0, 0, 340, 870);
-            RectTransform v1 = UIKit.ScrollList(catBox.transform, out categories);
-            UIKit.Stretch(v1, 6, 6, 6, 6);
+            categories = UIKit.Rect(catBox.transform, "Categories");
+            UIKit.Stretch(categories, 6, 6, 6, 6);
+            UIKit.VList(categories, 10f, 0);
 
             Image vehBox = UIKit.Box(content, "Vehicules", UIKit.Bg);
             UIKit.TopLeft(vehBox.rectTransform, 356, 0, 500, 870);
-            RectTransform v2 = UIKit.ScrollList(vehBox.transform, out vehicles);
-            UIKit.Stretch(v2, 6, 6, 6, 6);
+            vehicles = UIKit.Rect(vehBox.transform, "Vehicules");
+            UIKit.Stretch(vehicles, 6, 6, 6, 6);
+            UIKit.VList(vehicles, 12f, 0);
 
             Image det = UIKit.Box(content, "Details", UIKit.PanelLight);
             UIKit.TopLeft(det.rectTransform, 872, 0, 900, 870);
@@ -151,16 +155,27 @@ namespace BalulaMoto.Runtime
         {
             if (S == null) return;
             UIKit.Clear(categories);
-            Button fav = UIKit.Button(categories, "Favoris (" + S.Profile.favoris.Count + ")", selectedCategory == "Favoris" ? UIKit.Accent : UIKit.PanelLight, selectedCategory == "Favoris" ? Color.black : Color.white, 26, () => SelectCategory("Favoris"));
-            UIKit.Size(fav, 82f);
+            // 11 entrées (Favoris + 10 catégories) : 6 boutons par page, le reste à la page suivante.
+            System.Collections.Generic.List<string> keys = new System.Collections.Generic.List<string>();
+            System.Collections.Generic.List<string> labels = new System.Collections.Generic.List<string>();
+            keys.Add("Favoris");
+            labels.Add("Favoris (" + S.Profile.favoris.Count + ")");
             foreach (VehicleCategory c in CategoryInfo.All)
             {
-                string key = c.ToString();
-                int count = BalulaGame.Instance.Db.VehiclesInCategory(c).Count;
+                keys.Add(c.ToString());
+                labels.Add(CategoryInfo.Label(c) + " (" + BalulaGame.Instance.Db.VehiclesInCategory(c).Count + ")");
+            }
+            int perPage = 6;
+            int pages = UIKitPro.PageCount(keys.Count, perPage);
+            catPage = Mathf.Clamp(catPage, 0, pages - 1);
+            for (int i = catPage * perPage; i < Mathf.Min(keys.Count, (catPage + 1) * perPage); i++)
+            {
+                string key = keys[i];
                 bool sel = key == selectedCategory;
-                Button b = UIKit.Button(categories, CategoryInfo.Label(c) + " (" + count + ")", sel ? UIKit.Accent : UIKit.PanelLight, sel ? Color.black : Color.white, 24, () => SelectCategory(key));
+                Button b = UIKit.Button(categories, labels[i], sel ? UIKit.Accent : UIKit.PanelLight, sel ? Color.black : Color.white, 24, () => SelectCategory(key));
                 UIKit.Size(b, 82f);
             }
+            UIKitPro.PagerBar(categories, catPage, pages, p => { catPage = p; Refresh(); });
             FillVehicles();
         }
 
@@ -320,20 +335,25 @@ namespace BalulaMoto.Runtime
         private RectTransform owned, detailList;
         private string selectedId;
         private View view = View.Fiche;
+        private int ownedPage, upgradePage, cosmeticCat;
         private Button useButton, sellButton, upButton, customButton, workshopButton;
 
         protected override void Build()
         {
             Frame("Garage", 1820, 1000, true);
+            // Véhicules possédés : boutons paginés (5 par page), jamais en défilement.
             Image left = UIKit.Box(content, "Possedes", UIKit.Bg);
             UIKit.TopLeft(left.rectTransform, 0, 0, 560, 870);
-            RectTransform v1 = UIKit.ScrollList(left.transform, out owned);
-            UIKit.Stretch(v1, 6, 6, 6, 6);
+            owned = UIKit.Rect(left.transform, "Possedes");
+            UIKit.Stretch(owned, 6, 6, 6, 6);
+            UIKit.VList(owned, 10f, 0);
 
+            // Détails : onglets fixes en haut, contenu fixe, actions en bas. Aucun défilement.
             Image right = UIKit.Box(content, "Details", UIKit.PanelLight);
             UIKit.TopLeft(right.rectTransform, 576, 0, 1196, 870);
-            RectTransform v2 = UIKit.ScrollList(right.transform, out detailList);
-            UIKit.Stretch(v2, 12, 12, 12, 130);
+            detailList = UIKit.Rect(right.transform, "Details");
+            UIKit.Stretch(detailList, 12, 12, 12, 130);
+            UIKit.VList(detailList, 12f, 0);
 
             RectTransform row = UIKit.Rect(right.transform, "Actions");
             UIKit.Place(row, new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(16f, 16f), new Vector2(1164f, 100f));
@@ -370,10 +390,15 @@ namespace BalulaMoto.Runtime
             if (S == null) return;
             UIKit.Clear(owned);
             OwnedVehicle sel = Selected;
-            foreach (OwnedVehicle v in S.Profile.vehicules)
+            System.Collections.Generic.List<OwnedVehicle> all = new System.Collections.Generic.List<OwnedVehicle>();
+            foreach (OwnedVehicle v in S.Profile.vehicules) if (S.Db.Vehicle(v.defId) != null) all.Add(v);
+            int perPage = 5;
+            int pages = UIKitPro.PageCount(all.Count, perPage);
+            ownedPage = Mathf.Clamp(ownedPage, 0, pages - 1);
+            for (int i = ownedPage * perPage; i < Mathf.Min(all.Count, (ownedPage + 1) * perPage); i++)
             {
+                OwnedVehicle v = all[i];
                 VehicleDef d = S.Db.Vehicle(v.defId);
-                if (d == null) continue;
                 string id = v.instanceId;
                 bool active = v.instanceId == S.Profile.vehiculeActif;
                 bool isSel = sel != null && v.instanceId == sel.instanceId;
@@ -385,19 +410,24 @@ namespace BalulaMoto.Runtime
                 UIKit.Size(b, 120f);
             }
             Text note = UIKit.Label(owned, "Vendre n'est jamais obligatoire : tous vos véhicules restent au garage.", 20, UIKit.TextDim, TextAnchor.MiddleCenter);
-            UIKit.Size(note, 70f);
+            UIKit.Size(note, 60f);
+            UIKitPro.PagerBar(owned, ownedPage, pages, p => { ownedPage = p; Refresh(); });
             FillDetails();
         }
 
         private void SetView(View v)
         {
             view = view == v ? View.Fiche : v;
+            upgradePage = 0;
+            cosmeticCat = 0;
             FillDetails();
         }
 
         private void FillDetails()
         {
             UIKit.Clear(detailList);
+            // Onglets fixes en haut du détail : Fiche / Améliorations / Personnalisation.
+            UIKitPro.TabBar(detailList, new string[] { "FICHE", "AMÉLIORATIONS", "PERSONNALISATION" }, (int)view, k => { view = (View)k; upgradePage = 0; FillDetails(); });
             OwnedVehicle v = Selected;
             if (v == null) return;
             VehicleDef d = S.Db.Vehicle(v.defId);
@@ -428,11 +458,11 @@ namespace BalulaMoto.Runtime
                 float val = v.GetCondition(c);
                 sb.Append(Label(c)).Append(" : ").Append(UIKit.Colored(val.ToString("0") + " %", val < 35f ? UIKit.Red : (val < 65f ? new Color(1f, 0.7f, 0.2f) : UIKit.Green))).Append("    ");
             }
-            UIKit.Card(detailList, sb.ToString(), 110f, UIKit.Bg);
+            UIKit.Card(detailList, sb.ToString(), 84f, UIKit.Bg);
             UIKit.Card(detailList, "Kilométrage : " + v.kmTotal.ToString("0") + " km · depuis la vidange : " + v.kmDepuisVidange.ToString("0") + " km (intervalle " + eco.intervalleVidangeKm.ToString("0") + " km)\n" +
-                                   "Carburant : " + v.carburantL.ToString("0.0") + " / " + st.TankL.ToString("0") + " L · Valeur de revente estimée : " + Cdf.Format(S.Garage.SellPrice(v)), 100f, UIKit.Bg);
+                                   "Carburant : " + v.carburantL.ToString("0.0") + " / " + st.TankL.ToString("0") + " L · Valeur de revente estimée : " + Cdf.Format(S.Garage.SellPrice(v)), 84f, UIKit.Bg);
             UIKit.Card(detailList, "Performances actuelles (usure et améliorations comprises) : " + st.MaxSpeedKmh.ToString("0") + " km/h · 0-50 en " + st.Accel0To50s.ToString("0.0") + " s · freinage " +
-                                   st.BrakeDecel.ToString("0.0") + " m/s² · " + st.ConsumptionL100.ToString("0.0") + " L/100 km · confort " + VehicleStatsCalculator.Grade(st.Comfort01) + " · stabilité " + VehicleStatsCalculator.Grade(st.Stability01), 100f, UIKit.Bg);
+                                   st.BrakeDecel.ToString("0.0") + " m/s² · " + st.ConsumptionL100.ToString("0.0") + " L/100 km · confort " + VehicleStatsCalculator.Grade(st.Comfort01) + " · stabilité " + VehicleStatsCalculator.Grade(st.Stability01), 84f, UIKit.Bg);
             List<string> w = VehicleWear.Warnings(v, eco);
             if (w.Count > 0) UIKit.Card(detailList, UIKit.Colored("À surveiller : " + string.Join(" · ", w.ToArray()), new Color(1f, 0.55f, 0.45f)), 70f, UIKit.Bg);
             StringBuilder up = new StringBuilder("Améliorations : ");
@@ -441,10 +471,10 @@ namespace BalulaMoto.Runtime
                 UpgradeDef ud = S.Db.Upgrade(u);
                 if (ud != null) up.Append(ud.nom).Append(" ").Append(v.GetUpgradeLevel(u)).Append("/").Append(ud.niveauMax).Append(" · ");
             }
-            UIKit.Card(detailList, up.ToString(), 100f, UIKit.Bg);
+            UIKit.Card(detailList, up.ToString(), 76f, UIKit.Bg);
             string acc = v.accessoires != null && v.accessoires.Count > 0 ? string.Join(", ", v.accessoires.ToArray()) : "aucun";
             UIKit.Card(detailList, "Couleurs : " + ColorUtil.DisplayName(v.couleurPrincipale) + " / " + ColorUtil.DisplayName(v.couleurSecondaire) + " · jantes : " + Or(v.jantes) + " · pneus : " + Or(v.pneusStyle) +
-                                   " · selle : " + Or(v.selle) + " · phares : " + Or(v.phares) + " · autocollant : " + Or(v.autocollant) + "\nAccessoires : " + acc, 110f, UIKit.Bg);
+                                   " · selle : " + Or(v.selle) + " · phares : " + Or(v.phares) + " · autocollant : " + Or(v.autocollant) + "\nAccessoires : " + acc, 84f, UIKit.Bg);
         }
 
         private static string Or(string s) { return string.IsNullOrEmpty(s) ? "d'origine" : s; }
@@ -466,8 +496,13 @@ namespace BalulaMoto.Runtime
         private void FillUpgrades(OwnedVehicle v, VehicleDef d, bool active)
         {
             ListCard.Header(detailList, "Améliorations mécaniques — " + d.nom);
-            foreach (UpgradeDef u in S.Db.Economy.ameliorations)
+            System.Collections.Generic.List<UpgradeDef> ups = S.Db.Economy.ameliorations;
+            int perPage = 3;
+            int pages = UIKitPro.PageCount(ups.Count, perPage);
+            upgradePage = Mathf.Clamp(upgradePage, 0, pages - 1);
+            for (int ui = upgradePage * perPage; ui < Mathf.Min(ups.Count, (upgradePage + 1) * perPage); ui++)
             {
+                UpgradeDef u = ups[ui];
                 int level = v.GetUpgradeLevel(u.id);
                 long cost = S.Garage.UpgradeCost(v, u.id);
                 bool max = level >= u.niveauMax;
@@ -482,41 +517,51 @@ namespace BalulaMoto.Runtime
                     FillDetails();
                 });
             }
+            UIKitPro.PagerBar(detailList, upgradePage, pages, p => { upgradePage = p; FillDetails(); });
         }
 
         private void FillCosmetics(OwnedVehicle v, VehicleDef d, bool active)
         {
+            // Une seule catégorie de personnalisation à la fois, choisie par onglets paginés.
+            // 12 catégories : 6 onglets par page, flèches ‹ › pour la suite. Aucun défilement.
             ListCard.Header(detailList, "Personnalisation — " + d.nom);
-            foreach (CosmeticDef c in S.Db.Economy.personnalisation)
+            System.Collections.Generic.List<CosmeticDef> cats = S.Db.Economy.personnalisation;
+            if (cats.Count == 0) return;
+            cosmeticCat = Mathf.Clamp(cosmeticCat, 0, cats.Count - 1);
+            int catPage = cosmeticCat / 6;
+            int catPages = UIKitPro.PageCount(cats.Count, 6);
+            string[] tabLabels = new string[Mathf.Min(6, cats.Count - catPage * 6)];
+            for (int i = 0; i < tabLabels.Length; i++) tabLabels[i] = cats[catPage * 6 + i].nom;
+            UIKitPro.TabBar(detailList, tabLabels, cosmeticCat - catPage * 6, k => { cosmeticCat = catPage * 6 + k; FillDetails(); }, 64f, 20);
+            CosmeticDef c = cats[cosmeticCat];
+            Text title = UIKit.Label(detailList, "<b>" + c.nom + "</b>   " + UIKit.Colored(Cdf.Format(c.prix) + " par option · actuel : " + Or(ColorUtil.DisplayName(v.GetCosmetic(c.type))), UIKit.TextDim), 24, UIKit.Text, TextAnchor.MiddleLeft);
+            UIKit.Size(title, 44f);
+            RectTransform row = null;
+            for (int i = 0; i < c.options.Count; i++)
             {
-                Text title = UIKit.Label(detailList, "<b>" + c.nom + "</b>   " + UIKit.Colored(Cdf.Format(c.prix) + " par option · actuel : " + Or(ColorUtil.DisplayName(v.GetCosmetic(c.type))), UIKit.TextDim), 24, UIKit.Text, TextAnchor.MiddleLeft);
-                UIKit.Size(title, 44f);
-                RectTransform row = null;
-                for (int i = 0; i < c.options.Count; i++)
+                if (i % 5 == 0) row = UIKit.Row(detailList, 76f, 10f);
+                string option = c.options[i];
+                string cid = c.id;
+                bool installed = v.GetCosmetic(c.type) == option || (v.accessoires != null && v.accessoires.Contains(option));
+                bool isColor = option.Contains("|#");
+                Color bg = isColor ? ColorUtil.Parse(option, UIKit.PanelLight) : (installed ? UIKit.Green : UIKit.Bg);
+                float lum = bg.r * 0.3f + bg.g * 0.59f + bg.b * 0.11f;
+                Button b = UIKit.Button(row, (installed ? "Installé : " : "") + ColorUtil.DisplayName(option), bg, lum > 0.55f ? Color.black : Color.white, 22, () =>
                 {
-                    if (i % 5 == 0) row = UIKit.Row(detailList, 76f, 10f);
-                    string option = c.options[i];
-                    string cid = c.id;
-                    bool installed = v.GetCosmetic(c.type) == option || (v.accessoires != null && v.accessoires.Contains(option));
-                    bool isColor = option.Contains("|#");
-                    Color bg = isColor ? ColorUtil.Parse(option, UIKit.PanelLight) : (installed ? UIKit.Green : UIKit.Bg);
-                    float lum = bg.r * 0.3f + bg.g * 0.59f + bg.b * 0.11f;
-                    Button b = UIKit.Button(row, (installed ? "Installé : " : "") + ColorUtil.DisplayName(option), bg, lum > 0.55f ? Color.black : Color.white, 22, () =>
-                    {
-                        string error;
-                        if (!S.Garage.ApplyCosmetic(v, cid, option, out error)) ui.Toast(error);
-                        else if (active && GameplayDirector.Instance != null) GameplayDirector.Instance.RebuildInPlace();
-                        FillDetails();
-                    });
-                    b.interactable = !installed;
-                }
-                if (row != null)
-                    for (int k = c.options.Count % 5; k > 0 && k < 5; k++)
-                    {
-                        RectTransform filler = UIKit.Rect(row, "Vide");
-                        filler.gameObject.AddComponent<LayoutElement>();
-                    }
+                    string error;
+                    if (!S.Garage.ApplyCosmetic(v, cid, option, out error)) ui.Toast(error);
+                    else if (active && GameplayDirector.Instance != null) GameplayDirector.Instance.RebuildInPlace();
+                    FillDetails();
+                });
+                b.interactable = !installed;
             }
+            if (row != null)
+                for (int k = c.options.Count % 5; k > 0 && k < 5; k++)
+                {
+                    RectTransform filler = UIKit.Rect(row, "Vide");
+                    filler.gameObject.AddComponent<LayoutElement>();
+                }
+            UIKitPro.PagerBar(detailList, catPage, catPages, pg => { cosmeticCat = pg * 6; FillDetails(); });
         }
 
         private void Use()
