@@ -1,8 +1,9 @@
 // BALULA MOTO — foule : piétons réalistes sur les trottoirs autour du joueur (bulle de densité qui suit le
 // joueur), groupes qui discutent, vendeuses avec bassine sur la tête ou accroupies devant leur marchandise,
 // vendeurs derrière leurs étals, policiers qui marchent comme les autres passants, téléphones, parapluies sous la
-// pluie. Les piétons restent sur les trottoirs le long du goudron (jamais debout sur la chaussée goudronnée ; ils
-// marchent librement dans les avenues de terre) et s'écartent en hâte quand un véhicule fonce sur eux.
+// pluie. Les piétons restent sur les trottoirs le long du goudron (jamais debout sur la chaussée goudronnée, ni
+// dans le caniveau ; ils marchent librement dans les avenues de terre), ne traversent jamais une rivière ou un
+// caniveau sauf sur un pont, et s'écartent en hâte quand un véhicule fonce sur eux.
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -54,6 +55,84 @@ namespace BalulaMoto.Runtime
 
         private readonly List<Lane> lanes = new List<Lane>();
         private readonly Dictionary<long, List<Vector2Int>> grid = new Dictionary<long, List<Vector2Int>>();
+
+        // ------------------------------------------------------------------
+        // Rivières et ponts : un piéton ne marche jamais au-dessus de l'eau.
+        // Le sol invisible de la carte est plat (y = 0) même au-dessus des
+        // tranchées, donc la hauteur ne permet pas de distinguer un pont d'un
+        // trou : on raisonne en plan, avec les emprises d'eau importées
+        // (waterSegs) et les axes des rues. Un point au-dessus de l'eau n'est
+        // autorisé que s'il est sur un pont, c'est-à-dire près d'une rue qui
+        // traverse ce cours d'eau.
+        // ------------------------------------------------------------------
+        private class WSeg { public Vector2 A, B; public float Hw; }
+        private class RSeg { public Vector2 A, B; public float Hw; }
+        private readonly Dictionary<long, List<WSeg>> waterGrid = new Dictionary<long, List<WSeg>>();
+        private readonly Dictionary<long, List<RSeg>> roadGrid = new Dictionary<long, List<RSeg>>();
+
+        private void AddSeg<T>(Dictionary<long, List<T>> g, Vector2 a, Vector2 b, float pad, T seg)
+        {
+            int x0 = Mathf.FloorToInt((Mathf.Min(a.x, b.x) - pad) / CellSize), x1 = Mathf.FloorToInt((Mathf.Max(a.x, b.x) + pad) / CellSize);
+            int z0 = Mathf.FloorToInt((Mathf.Min(a.y, b.y) - pad) / CellSize), z1 = Mathf.FloorToInt((Mathf.Max(a.y, b.y) + pad) / CellSize);
+            for (int gz = z0; gz <= z1; gz++)
+                for (int gx = x0; gx <= x1; gx++)
+                {
+                    long key = Key(gx, gz);
+                    List<T> l;
+                    if (!g.TryGetValue(key, out l)) { l = new List<T>(); g[key] = l; }
+                    l.Add(seg);
+                }
+        }
+
+        private static float SegDist(Vector2 p, Vector2 a, Vector2 b)
+        {
+            Vector2 ab = b - a;
+            float t = ab.sqrMagnitude > 1e-6f ? Mathf.Clamp01(Vector2.Dot(p - a, ab) / ab.sqrMagnitude) : 0f;
+            return Vector2.Distance(p, a + ab * t);
+        }
+
+        private static float Cross(Vector2 a, Vector2 b, Vector2 c) { return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x); }
+
+        private static bool SegsCross(Vector2 a, Vector2 b, Vector2 c, Vector2 d)
+        {
+            float d1 = Cross(c, d, a), d2 = Cross(c, d, b), d3 = Cross(a, b, c), d4 = Cross(a, b, d);
+            return ((d1 > 0f && d2 < 0f) || (d1 < 0f && d2 > 0f)) && ((d3 > 0f && d4 < 0f) || (d3 < 0f && d4 > 0f));
+        }
+
+        private static float SegSegDist(Vector2 a, Vector2 b, Vector2 c, Vector2 d)
+        {
+            if (SegsCross(a, b, c, d)) return 0f;
+            return Mathf.Min(Mathf.Min(SegDist(a, c, d), SegDist(b, c, d)), Mathf.Min(SegDist(c, a, b), SegDist(d, a, b)));
+        }
+
+        /// <summary>Vrai si le point est au-dessus d'un cours d'eau (emprise importée, marge comprise).</summary>
+        private bool InWater(Vector3 p, float margin)
+        {
+            List<WSeg> l;
+            if (!waterGrid.TryGetValue(KeyAt(p), out l)) return false;
+            Vector2 q = new Vector2(p.x, p.z);
+            foreach (WSeg s in l) if (SegDist(q, s.A, s.B) < s.Hw + margin) return true;
+            return false;
+        }
+
+        /// <summary>Vrai si le point est sur un pont : près d'une rue qui traverse le cours d'eau à cet endroit.</summary>
+        private bool OnBridge(Vector3 p)
+        {
+            List<RSeg> rl;
+            if (!roadGrid.TryGetValue(KeyAt(p), out rl)) return false;
+            List<WSeg> wl;
+            if (!waterGrid.TryGetValue(KeyAt(p), out wl)) return false;
+            Vector2 q = new Vector2(p.x, p.z);
+            foreach (RSeg r in rl)
+            {
+                if (SegDist(q, r.A, r.B) > r.Hw + 3.5f) continue;
+                foreach (WSeg w in wl) if (SegSegDist(r.A, r.B, w.A, w.B) < 1f) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Vrai si le point est au-dessus d'une rivière sans pont (tranchée) : interdit aux piétons.</summary>
+        private bool InTrench(Vector3 p) { return InWater(p, 0.5f) && !OnBridge(p); }
         private readonly List<Ped> peds = new List<Ped>();
         private const float CellSize = 40f;
         private const float SpawnMin = 28f, SpawnMax = 80f, DespawnDist = 100f;
@@ -183,11 +262,12 @@ namespace BalulaMoto.Runtime
             bool ok = false;
             for (int attempt = 0; attempt < 6 && !ok; attempt++)
             {
-                // Attroupement autour de l'arrêt (plus dense au milieu), sur 1 à 4 m de profondeur
+                // Attroupement autour de l'arrêt (plus dense au milieu), sur 1 à 4 m de profondeur.
+                // Au moins 1,6 m du bord de la chaussée : après le caniveau du boulevard (1,45 m), jamais dedans.
                 float along = (((float)rnd.NextDouble() + (float)rnd.NextDouble()) - 1f) * 13f;
-                float lateral = g.HalfWidth + 1.0f + (float)rnd.NextDouble() * (2.6f + attempt * 0.4f);
+                float lateral = g.HalfWidth + 1.6f + (float)rnd.NextDouble() * (2.6f + attempt * 0.4f);
                 pos = g.Axis + g.Dir * along + g.Normal * side * lateral;
-                if (CityFill.IsBlocked(pos, 0.35f)) continue;
+                if (CityFill.IsBlocked(pos, 0.35f) || InTrench(pos)) continue;
                 ok = true;
                 foreach (GameObject o in g.People)
                     if (o != null && (o.transform.position - pos).sqrMagnitude < 0.55f * 0.55f) { ok = false; break; }
@@ -336,6 +416,28 @@ namespace BalulaMoto.Runtime
 
         private void Build(List<List<Vector3>> polylines)
         {
+            // Emprises d'eau et axes des rues, par case : pour interdire aux piétons de marcher au-dessus
+            // d'une rivière sans pont, sans parcourir toute la carte à chaque pas.
+            if (mapRef != null)
+            {
+                if (mapRef.waterSegs != null && mapRef.waterHw != null)
+                    for (int i = 0; i < mapRef.waterSegs.Count && i < mapRef.waterHw.Count; i++)
+                    {
+                        Vector4 w = mapRef.waterSegs[i];
+                        WSeg s = new WSeg { A = new Vector2(w.x, w.y), B = new Vector2(w.z, w.w), Hw = mapRef.waterHw[i] };
+                        AddSeg(waterGrid, s.A, s.B, s.Hw + 1f, s);
+                    }
+                if (mapRef.roads != null)
+                    foreach (ImportedRoad rd in mapRef.roads)
+                    {
+                        if (rd == null || rd.pts == null || rd.rank < 2) continue;
+                        for (int i = 0; i < rd.pts.Count - 1; i++)
+                        {
+                            RSeg s = new RSeg { A = rd.pts[i], B = rd.pts[i + 1], Hw = rd.width * 0.5f };
+                            AddSeg(roadGrid, s.A, s.B, s.Hw + 4f, s);
+                        }
+                    }
+            }
             if (polylines == null) return;
             foreach (List<Vector3> pl in polylines)
             {
@@ -542,6 +644,8 @@ namespace BalulaMoto.Runtime
                 t = (float)rnd.NextDouble();
                 Lane l = lanes[ls.x];
                 pos = Vector3.Lerp(l.P[ls.y], l.P[ls.y + 1], t);
+                // Jamais d'apparition au-dessus d'une rivière sans pont
+                if (InTrench(pos)) continue;
                 float d = Vector3.Distance(new Vector3(pos.x, 0f, pos.z), new Vector3(pp.x, 0f, pp.z));
                 if (d < SpawnMin * 0.8f || d > DespawnDist * 0.9f) continue;
                 // Apparition hors du champ de la caméra quand c'est possible (pas de personnage qui surgit sous les yeux)
@@ -644,9 +748,11 @@ namespace BalulaMoto.Runtime
             Vector3 fwd = SegmentDir(l, p.Seg) * p.Dir;
             // Côté chaussée : le passant se place du côté extérieur du trottoir (pas sur le goudron)
             LaneInfo(p, Vector3.Lerp(l.P[p.Seg], l.P[p.Seg + 1], p.T), new Vector3(fwd.z, 0f, -fwd.x));
-            if (p.LanePaved && p.BaseSide * p.AwaySign < 0.6f - p.LaneEdge)
+            // Sur le goudron, au moins 1,5 m du bord de la chaussée : après le caniveau du boulevard,
+            // le plus large (bordure 0,25 m + caniveau 1,0 m + rebord 0,2 m = 1,45 m). Jamais dans le caniveau.
+            if (p.LanePaved && p.BaseSide * p.AwaySign < 1.5f - p.LaneEdge)
             {
-                p.BaseSide = p.AwaySign * (0.6f - p.LaneEdge + (float)rnd.NextDouble() * 0.6f);
+                p.BaseSide = p.AwaySign * (1.5f - p.LaneEdge + (float)rnd.NextDouble() * 0.6f);
                 p.Side = p.BaseSide;
             }
             Vector3 pos = Vector3.Lerp(l.P[p.Seg], l.P[p.Seg + 1], p.T) + new Vector3(fwd.z, 0f, -fwd.x) * p.Side;
@@ -669,7 +775,7 @@ namespace BalulaMoto.Runtime
             Vector3 center = pos + right * (1.6f + (float)rnd.NextDouble());
             // Jamais dans une parcelle clôturée : on essaie l'autre côté, sinon pas de groupe ici
             if (CityFill.IsBlocked(center, 1.3f)) center = pos - right * 1.2f;
-            if (CityFill.IsBlocked(center, 1.3f) || OnPavedRoad(center, 1.0f)) return;
+            if (CityFill.IsBlocked(center, 1.3f) || OnPavedRoad(center, 1.0f) || InTrench(center)) return;
             center.y = Ground(center, pos.y);
             int n = 2 + rnd.Next(2);
             float a0 = (float)rnd.NextDouble() * 360f;
@@ -710,7 +816,7 @@ namespace BalulaMoto.Runtime
             if (CityFill.NearestCarriageway(pos, out edge, out away, out paved) && paved) right = Vector3.Dot(right, away) >= 0f ? right : -right;
             Vector3 p0 = pos + right * 1.8f;
             if (CityFill.IsBlocked(p0, 0.9f)) { right = -right; p0 = pos + right * 1.1f; }
-            if (CityFill.IsBlocked(p0, 0.9f) || OnPavedRoad(p0, 0.8f)) return;
+            if (CityFill.IsBlocked(p0, 0.9f) || OnPavedRoad(p0, 0.8f) || InTrench(p0)) return;
             p0.y = Ground(p0, pos.y);
             Ped p = Create(HumanLibrary.Woman(rnd), p0, "pagne");
             if (p == null) return;
@@ -1006,15 +1112,18 @@ namespace BalulaMoto.Runtime
             }
             p.Dodge = Mathf.MoveTowards(p.Dodge, dodgeTarget, dt * (dodgeTarget != 0f ? 6f : 1f));
             float wantSide = p.BaseSide + p.Dodge;
-            // Jamais debout ni en marche sur la chaussée goudronnée : au moins 0,6 m du bord
+            // Jamais debout ni en marche sur la chaussée goudronnée, ni dans le caniveau : sur le goudron,
+            // au moins 1,5 m du bord (après le caniveau du boulevard) ; en terre, 0,6 m suffisent.
             if (p.LanePaved)
             {
-                float minAway = 0.6f - p.LaneEdge;
+                float minAway = 1.5f - p.LaneEdge;
                 if (wantSide * p.AwaySign < minAway) wantSide = minAway * p.AwaySign;
             }
             p.Side = Mathf.MoveTowards(p.Side, wantSide, dt * (p.Flee > 0f ? 4.5f : 2f));
 
             Vector3 pos = basePos + right * p.Side;
+            // Rivière sans pont devant lui : il fait demi-tour au lieu de marcher au-dessus de l'eau
+            if (InTrench(pos)) { TurnAround(p); return; }
             p.GroundTimer -= dt;
             if (p.GroundTimer <= 0f)
             {
