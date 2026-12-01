@@ -328,6 +328,72 @@ namespace BalulaMoto.EditorTools
             new Color(0.9f, 0.9f, 0.88f), new Color(0.98f, 0.9f, 0.6f), new Color(0.75f, 0.85f, 0.7f)
         };
 
+        /// <summary>Toit par défaut quand la carte ne dit rien : le marron historique du jeu.</summary>
+        private static readonly Color DefaultRoofColor = new Color(0.55f, 0.32f, 0.2f);
+
+        /// <summary>Couleurs nommées d'OpenStreetMap (roof:colour / building:colour) vers hexadécimal.</summary>
+        private static readonly Dictionary<string, string> OsmNamedColors = new Dictionary<string, string>
+        {
+            { "black", "1A1A1A" }, { "white", "F2F2F2" }, { "grey", "8A8A8A" }, { "gray", "8A8A8A" },
+            { "lightgrey", "B5B5B5" }, { "lightgray", "B5B5B5" }, { "darkgrey", "555555" }, { "darkgray", "555555" },
+            { "silver", "C0C0C0" }, { "brown", "7A4A2B" }, { "red", "A93226" }, { "darkred", "7B241C" },
+            { "orange", "D35400" }, { "yellow", "D4AC0D" }, { "green", "2E7D32" }, { "darkgreen", "1B5E20" },
+            { "blue", "2E5A88" }, { "darkblue", "1F3864" }, { "beige", "D8C9A3" }, { "cream", "F0E6CC" },
+            { "terracotta", "A85A32" }, { "rust", "8B4513" }, { "pink", "D98880" }, { "purple", "6C3483" }
+        };
+
+        /// <summary>Couleur de toit déduite du matériau (roof:material) quand aucune couleur n'est étiquetée.</summary>
+        private static readonly Dictionary<string, string> RoofMaterialColors = new Dictionary<string, string>
+        {
+            { "metal", "8A8F94" }, { "metal_sheet", "8A8F94" }, { "tin", "8A8F94" }, { "corrugated_iron", "8A8F94" },
+            { "zinc", "9AA0A6" }, { "tile", "A85A32" }, { "tiles", "A85A32" }, { "roof_tiles", "A85A32" },
+            { "concrete", "9A9A9A" }, { "slate", "5A6068" }, { "thatch", "B89B5E" }, { "asbestos", "7D8A7A" },
+            { "wood", "8B6F47" }, { "glass", "7FA8C9" }, { "plastic", "B0BEC5" }
+        };
+
+        /// <summary>Normalise une valeur de couleur OSM (hex « #RRGGBB », « RRGGBB », « #RGB » ou nom) en hexadécimal à 6 chiffres, ou null.</summary>
+        private static string ParseOsmColor(string v)
+        {
+            if (string.IsNullOrEmpty(v)) return null;
+            string s = v.Trim().ToLowerInvariant().Replace(" ", "").Replace("_", "");
+            if (s.StartsWith("#")) s = s.Substring(1);
+            if (s.Length == 3 && IsHex(s)) return ("" + s[0] + s[0] + s[1] + s[1] + s[2] + s[2]).ToUpperInvariant();
+            if (s.Length == 6 && IsHex(s)) return s.ToUpperInvariant();
+            string hex;
+            if (OsmNamedColors.TryGetValue(s, out hex)) return hex;
+            return null;
+        }
+
+        private static bool IsHex(string s)
+        {
+            foreach (char c in s) if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+            return true;
+        }
+
+        /// <summary>Première couleur lisible parmi les étiquettes données (ex. roof:colour puis roof:color).</summary>
+        private static string TagColor(Dictionary<string, string> tags, params string[] keys)
+        {
+            foreach (string k in keys)
+            {
+                string v;
+                if (tags.TryGetValue(k, out v))
+                {
+                    string hex = ParseOsmColor(v);
+                    if (hex != null) return hex;
+                }
+            }
+            return null;
+        }
+
+        /// <summary>Couleur de toit d'après le matériau, ou null si le matériau est inconnu.</summary>
+        private static string RoofMaterialColor(string material)
+        {
+            if (string.IsNullOrEmpty(material)) return null;
+            string hex;
+            if (RoofMaterialColors.TryGetValue(material.Trim().ToLowerInvariant().Replace(" ", "_"), out hex)) return hex;
+            return null;
+        }
+
         private void Import()
         {
             try
@@ -991,6 +1057,7 @@ namespace BalulaMoto.EditorTools
 
             // ---------------- Bâtiments ----------------
             int skippedStations = 0, skippedRoads = 0, skippedBoulevards = 0, skippedGreen = 0, skippedRound = 0, skippedPlaces = 0;
+            int roofFromTag = 0, roofFromMaterial = 0, wallFromTag = 0;
             if (buildings)
             {
                 System.Random rnd = new System.Random(243);
@@ -1037,14 +1104,31 @@ namespace BalulaMoto.EditorTools
                     if (Triangulator.Area(pts) < 0f) pts.Reverse();
                     float h = Height(w, rnd);
                     Vector2Int c = Cell(center);
-                    int color = (int)(Mathf.Abs((float)(w.Id % 997)) % WallColors.Length);
-                    MeshBatch walls = Batch(houses, c.x + "_" + c.y + "_mur" + color);
+                    // Couleurs réelles de la carte : murs d'après building:colour, toits d'après
+                    // roof:colour (sinon roof:material). Sans étiquette, on garde l'ancien comportement.
+                    string wallHex = TagColor(w.Tags, "building:colour", "building:color");
+                    string wallKey;
+                    if (wallHex != null) { wallKey = c.x + "_" + c.y + "_murC" + wallHex; wallFromTag++; }
+                    else
+                    {
+                        int color = (int)(Mathf.Abs((float)(w.Id % 997)) % WallColors.Length);
+                        wallKey = c.x + "_" + c.y + "_mur" + color;
+                    }
+                    MeshBatch walls = Batch(houses, wallKey);
                     for (int i = 0; i < pts.Count; i++)
                     {
                         Vector2 a = pts[i], b = pts[(i + 1) % pts.Count];
                         walls.Quad(V3(a, 0f), V3(a, h), V3(b, h), V3(b, 0f));
                     }
-                    Batch(houses, c.x + "_" + c.y + "_toit").Polygon(pts, h);
+                    string roofHex = TagColor(w.Tags, "roof:colour", "roof:color");
+                    if (roofHex != null) roofFromTag++;
+                    else
+                    {
+                        string rm;
+                        if (w.Tags.TryGetValue("roof:material", out rm)) roofHex = RoofMaterialColor(rm);
+                        if (roofHex != null) roofFromMaterial++;
+                    }
+                    Batch(houses, c.x + "_" + c.y + (roofHex != null ? "_toitC" + roofHex : "_toit")).Polygon(pts, h);
                     buildingCount++;
                     // Courant dans les parcelles : quelques fenêtres éclairées la nuit sur les façades
                     if (litWindows < 140000)
@@ -1365,9 +1449,23 @@ namespace BalulaMoto.EditorTools
             }
             foreach (KeyValuePair<string, MeshBatch> kv in houses)
             {
-                bool roof = kv.Key.EndsWith("toit");
-                Color c = roof ? new Color(0.55f, 0.32f, 0.2f) : WallColors[int.Parse(kv.Key.Substring(kv.Key.LastIndexOf("mur") + 3))];
-                Emit(root, "Batiments_" + kv.Key, kv.Value, Mat(mats, roof ? "Toit" : "Mur" + kv.Key.Substring(kv.Key.LastIndexOf("mur") + 3), shader, c, matAsset, ref firstMat), meshAsset, ref firstMesh, !roof, ref idx);
+                bool roof = kv.Key.Contains("_toit");
+                Color c;
+                string matName;
+                if (roof)
+                {
+                    int ci = kv.Key.IndexOf("_toitC");
+                    if (ci >= 0 && ColorUtility.TryParseHtmlString("#" + kv.Key.Substring(ci + 6), out c)) matName = "ToitC" + kv.Key.Substring(ci + 6);
+                    else { c = DefaultRoofColor; matName = "Toit"; }
+                }
+                else
+                {
+                    int mi = kv.Key.LastIndexOf("_mur");
+                    string suffix = kv.Key.Substring(mi + 4);
+                    if (suffix.StartsWith("C") && ColorUtility.TryParseHtmlString("#" + suffix.Substring(1), out c)) matName = "MurC" + suffix.Substring(1);
+                    else { c = WallColors[int.Parse(suffix)]; matName = "Mur" + suffix; }
+                }
+                Emit(root, "Batiments_" + kv.Key, kv.Value, Mat(mats, matName, shader, c, matAsset, ref firstMat), meshAsset, ref firstMesh, !roof, ref idx);
             }
             // Rivières en tranchée (avant les surfaces : les bandes d'herbe des berges s'ajoutent à la verdure)
             EmitRivers(root, areas, mats, shader, matAsset, meshAsset, ref firstMesh, ref firstMat, ref idx);
@@ -1553,6 +1651,7 @@ namespace BalulaMoto.EditorTools
                   .Append((bdIndex.StripLength / 1000f).ToString("0.00")).Append(" km, ").Append(skippedGreen).Append(" bâtiments OSM retirés (espaces verts OSM : ")
                   .Append(greenAreas.Count).Append(").\n");
             report.Append(roadCount).Append(" routes, ").Append(buildingCount).Append(" bâtiments, ").Append(areaCount).Append(" surfaces (eau/verdure), ").Append(places.Count).Append(" lieux, ").Append(paths.Count).Append(" boucles de circulation, ").Append(walks.Count).Append(" trottoirs.\n");
+            report.Append("Couleurs de la carte : toits colorés d'après OpenStreetMap : ").Append(roofFromTag).Append(" par roof:colour et ").Append(roofFromMaterial).Append(" par roof:material (les autres gardent le marron par défaut) ; murs colorés d'après building:colour : ").Append(wallFromTag).Append(".\n");
             report.Append("Lieux de référence :\n").Append(string.Join("\n", refsReport.ToArray()));
             iw.report = report.ToString();
             AssetDatabase.SaveAssets();
