@@ -1132,8 +1132,14 @@ namespace BalulaMoto.Runtime
             }
         }
 
+        /// <summary>Haie végétale de clôture : boîte feuillue posée au sol, le long de « along ».</summary>
+        private void HedgeWall(MeshData md, Vector3 c, Vector3 along, Vector3 outward, float halfLen, float h)
+        {
+            md.Box(c + Vector3.up * (h * 0.5f), along, Vector3.up, outward, new Vector3(halfLen, h * 0.5f, 0.25f), Leaves, Leaves2);
+        }
+
         // ------------------------------------------------------------------
-        // Parcelle résidentielle : murs de clôture, portail côté rue, maison au fond, parfois un arbre
+        // Parcelle résidentielle : clôture (mur, muret, haie ou ouverte), portail côté rue, maison au fond, parfois un arbre
         // ------------------------------------------------------------------
         private void Parcel(MeshData md, Transform parent, Vector2 c2, Vector2 x2, Vector2 z2, float w, float d, System.Random rnd)
         {
@@ -1148,22 +1154,43 @@ namespace BalulaMoto.Runtime
             bool painted = rnd.Next(100) < 40;
             bool wire = rnd.Next(100) < 33;
             float phase = (float)rnd.NextDouble();
+            // Clôture de la parcelle (tirage stable par position, sans toucher aux autres tirages) :
+            // à Kinshasa on trouve des parcelles murées, en muret bas, en haie, ou ouvertes.
+            System.Random fr = new System.Random(Hash(Mathf.RoundToInt(c2.x * 3f), Mathf.RoundToInt(c2.y * 3f), 11, 7));
+            int fenceRoll = fr.Next(100);
+            int fenceKind = fenceRoll < 60 ? 0 : fenceRoll < 75 ? 1 : fenceRoll < 90 ? 2 : 3; // 0 mur 2,2 m, 1 muret 1,1 m, 2 haie 1,4 m, 3 ouverte
+            float fenceH = fenceKind == 0 ? H : fenceKind == 1 ? 1.1f : fenceKind == 2 ? 1.4f : 0f;
+            bool hasFence = fenceKind != 3;
             // Portail : ouverture de 3 m dans le mur de façade (côté rue = -f)
             float gw = 3f, gx = Mathf.Clamp(((float)rnd.NextDouble() - 0.5f) * (w - 5f), -hw + 1.5f, hw - 1.5f - gw);
             float leftLen = gx + hw, rightLen = hw - (gx + gw);
             Vector3 front = c - f * hd;
             bool leftPainted = painted && leftLen >= rightLen;
-            if (leftLen > 0.1f) FenceWall(md, front + r * (-hw + leftLen * 0.5f), r, -f, leftLen * 0.5f, H, T, variant, leftPainted ? 4 + variant : -1, wire, phase);
-            if (rightLen > 0.1f) FenceWall(md, front + r * (hw - rightLen * 0.5f), r, -f, rightLen * 0.5f, H, T, variant, painted && !leftPainted ? 4 + variant : -1, wire, phase + 0.21f);
-            md.Box(front + r * (gx + gw * 0.5f) + u * 1.0f, r, u, f, new Vector3(gw * 0.5f, 1.0f, 0.04f), gate, gate);
-            FenceWall(md, c + f * hd, r, f, hw, H, T, variant, -1, wire, phase + 0.43f);
-            FenceWall(md, c - r * hw, f, -r, hd, H, T, variant, -1, wire, phase + 0.61f);
-            FenceWall(md, c + r * hw, f, r, hd, H, T, variant, -1, wire, phase + 0.83f);
-
-            // Ampoule au portail (côté rue)
-            if (curLum != null)
+            if (hasFence)
             {
-                Vector3 gb = front + r * (gx + gw + 0.25f) + u * (H + 0.12f) - f * 0.05f;
+                if (fenceKind == 2)
+                {
+                    if (leftLen > 0.1f) HedgeWall(md, front + r * (-hw + leftLen * 0.5f), r, -f, leftLen * 0.5f, fenceH);
+                    if (rightLen > 0.1f) HedgeWall(md, front + r * (hw - rightLen * 0.5f), r, -f, rightLen * 0.5f, fenceH);
+                    HedgeWall(md, c + f * hd, r, f, hw, fenceH);
+                    HedgeWall(md, c - r * hw, f, -r, hd, fenceH);
+                    HedgeWall(md, c + r * hw, f, r, hd, fenceH);
+                }
+                else
+                {
+                    if (leftLen > 0.1f) FenceWall(md, front + r * (-hw + leftLen * 0.5f), r, -f, leftLen * 0.5f, fenceH, T, variant, leftPainted ? 4 + variant : -1, wire, phase);
+                    if (rightLen > 0.1f) FenceWall(md, front + r * (hw - rightLen * 0.5f), r, -f, rightLen * 0.5f, fenceH, T, variant, painted && !leftPainted ? 4 + variant : -1, wire, phase + 0.21f);
+                    md.Box(front + r * (gx + gw * 0.5f) + u * 1.0f, r, u, f, new Vector3(gw * 0.5f, 1.0f, 0.04f), gate, gate);
+                    FenceWall(md, c + f * hd, r, f, hw, fenceH, T, variant, -1, wire, phase + 0.43f);
+                    FenceWall(md, c - r * hw, f, -r, hd, fenceH, T, variant, -1, wire, phase + 0.61f);
+                    FenceWall(md, c + r * hw, f, r, hd, fenceH, T, variant, -1, wire, phase + 0.83f);
+                }
+            }
+
+            // Ampoule au portail (côté rue, seulement quand il y a un portail)
+            if (curLum != null && fenceKind <= 1)
+            {
+                Vector3 gb = front + r * (gx + gw + 0.25f) + u * (fenceH + 0.12f) - f * 0.05f;
                 curLum.Box(gb, new Vector3(0.08f, 0.08f, 0.08f), new Color32(255, 230, 180, 200));
                 if (curHalo != null) curHalo.Pool(new Vector3(gb.x, 0.09f, gb.z) - f * 1.4f, 3.6f, new Color32(150, 125, 85, 255));
             }
@@ -1232,12 +1259,16 @@ namespace BalulaMoto.Runtime
                 }
             }
 
-            // Collisions (murs et maison) : la moto ne traverse plus les parcelles
+            // Collisions (clôture et maison) : la moto ne traverse plus les parcelles clôturées ;
+            // une parcelle ouverte se traverse jusqu'à la maison
             GameObject col = ParcelCollider(parent, c, f);
-            AddBox(col, new Vector3(0f, H * 0.5f, -hd), new Vector3(w, H, T + 0.1f));
-            AddBox(col, new Vector3(0f, H * 0.5f, hd), new Vector3(w, H, T));
-            AddBox(col, new Vector3(-hw, H * 0.5f, 0f), new Vector3(T, H, d));
-            AddBox(col, new Vector3(hw, H * 0.5f, 0f), new Vector3(T, H, d));
+            if (hasFence)
+            {
+                AddBox(col, new Vector3(0f, fenceH * 0.5f, -hd), new Vector3(w, fenceH, T + 0.1f));
+                AddBox(col, new Vector3(0f, fenceH * 0.5f, hd), new Vector3(w, fenceH, T));
+                AddBox(col, new Vector3(-hw, fenceH * 0.5f, 0f), new Vector3(T, fenceH, d));
+                AddBox(col, new Vector3(hw, fenceH * 0.5f, 0f), new Vector3(T, fenceH, d));
+            }
             Vector3 localHouse = col.transform.InverseTransformPoint(hc);
             AddBox(col, new Vector3(localHouse.x, mh * 0.5f, localHouse.z), new Vector3(mw, mh, mdp));
         }
