@@ -771,6 +771,10 @@ namespace BalulaMoto.EditorTools
             // Ponts (bridge=* dans OpenStreetMap), cours d'eau, monuments, lumières des bâtiments
             List<Vector4> bridgeSegs = new List<Vector4>();
             List<float> bridgeHw = new List<float>(), bridgeY = new List<float>();
+            List<bool> bridgeFly = new List<bool>(); // vrai si le tronçon est un saut-de-mouton surélevé
+            List<FlyoverWay> pendingFlyovers = new List<FlyoverWay>();
+            int flyoverCount = 0;
+            float flyoverLen = 0f;
             LoadRiverAssets();
             int bridgeWays = 0, waterWays = 0, skippedLand = 0, litWindows = 0;
             float bridgeLen = 0f, waterLen = 0f;
@@ -778,6 +782,24 @@ namespace BalulaMoto.EditorTools
             Dictionary<string, LightMesh> lights = new Dictionary<string, LightMesh>();
             List<Vector4> fenceBoxes = new List<Vector4>();
             List<ImportedRoad> waterAxes = new List<ImportedRoad>();
+
+            // ---------------- Grille des cours d'eau : pour distinguer un pont sur l'eau d'un saut-de-mouton ----------------
+            Dictionary<long, List<Vector2>> waterGrid = new Dictionary<long, List<Vector2>>();
+            foreach (OsmWay w in d.Ways)
+            {
+                string wv;
+                if (!w.Tags.TryGetValue("waterway", out wv)) continue;
+                bool wcomplete;
+                List<Vector2> wpts = Points(d, w, out wcomplete);
+                foreach (Vector2 q in wpts)
+                {
+                    if (!InRange(q)) continue;
+                    long k = ((long)Mathf.FloorToInt(q.x / 50f) << 32) ^ (uint)Mathf.FloorToInt(q.y / 50f);
+                    List<Vector2> l;
+                    if (!waterGrid.TryGetValue(k, out l)) { l = new List<Vector2>(); waterGrid[k] = l; }
+                    l.Add(q);
+                }
+            }
 
             // ---------------- Routes ----------------
             foreach (OsmWay w in d.Ways)
@@ -801,6 +823,13 @@ namespace BalulaMoto.EditorTools
                 string bridgeTag;
                 bool isBridge = w.Tags.TryGetValue("bridge", out bridgeTag) && bridgeTag != "no";
                 if (isBridge) bridgeWays++;
+                // Saut-de-mouton : pont qui ne passe pas sur l'eau — son tablier sera surélevé avec des rampes (BuildFlyovers)
+                bool isFlyover = false;
+                if (isBridge)
+                {
+                    isFlyover = !BridgeOverWater(waterGrid, pts);
+                    if (isFlyover) pendingFlyovers.Add(new FlyoverWay { Pts = pts, Width = width, Surface = surface, Rank = rank });
+                }
                 for (int i = 0; i < pts.Count - 1; i++)
                 {
                     Vector2 a = pts[i], b = pts[i + 1];
@@ -809,7 +838,10 @@ namespace BalulaMoto.EditorTools
                     float len = dir.magnitude;
                     if (len < 0.05f) continue;
                     dir /= len;
-                    if (isBridge) { bridgeSegs.Add(new Vector4(a.x, a.y, b.x, b.y)); bridgeHw.Add(width * 0.5f); bridgeY.Add(y); }
+                    min = Vector2.Min(min, Vector2.Min(a, b));
+                    max = Vector2.Max(max, Vector2.Max(a, b));
+                    if (isFlyover) continue; // pas de chaussée au sol : le tablier est construit dans BuildFlyovers
+                    if (isBridge) { bridgeSegs.Add(new Vector4(a.x, a.y, b.x, b.y)); bridgeHw.Add(width * 0.5f); bridgeY.Add(y); bridgeFly.Add(false); }
                     Vector2 left = new Vector2(-dir.y, dir.x) * (width * 0.5f);
                     Vector2 a2 = i > 0 ? a - dir * Mathf.Min(width * 0.5f, len * 0.5f) : a;
                     Vector2 b2 = i < pts.Count - 2 ? b + dir * Mathf.Min(width * 0.5f, len * 0.5f) : b;
@@ -824,8 +856,6 @@ namespace BalulaMoto.EditorTools
                         Vector2 p0 = Vector2.Lerp(a2, b2, k / (float)pieces), p1 = Vector2.Lerp(a2, b2, (k + 1) / (float)pieces);
                         mb.Quad(V3(p0 + left, y), V3(p1 + left, y), V3(p1 - left, y), V3(p0 - left, y));
                     }
-                    min = Vector2.Min(min, Vector2.Min(a, b));
-                    max = Vector2.Max(max, Vector2.Max(a, b));
                     if (rank >= 3 && a.sqrMagnitude < bestSpawn)
                     {
                         bestSpawn = a.sqrMagnitude;
@@ -853,10 +883,10 @@ namespace BalulaMoto.EditorTools
                                 roadPoints += run.Count;
                                 float runLen = 0f;
                                 for (int k = 0; k < run.Count - 1; k++) runLen += Vector2.Distance(run[k], run[k + 1]);
-                                if (rank >= 3 && hw != "service" && hw != "track" && runLen >= 60f)
+                                if (rank >= 3 && !isFlyover && hw != "service" && hw != "track" && runLen >= 60f)
                                     trafficCandidates.Add(new KeyValuePair<float, ImportedRoad>(runLen, axis));
                             }
-                            if (rank >= 2 && rank <= 8 && hw != "service" && hw != "track" && walkPoints < 160000)
+                            if (rank >= 2 && rank <= 8 && !isFlyover && hw != "service" && hw != "track" && walkPoints < 160000)
                             {
                                 foreach (float side in new[] { 1f, -1f })
                                 {
@@ -892,6 +922,9 @@ namespace BalulaMoto.EditorTools
                 AddLane(ip.points, lane, off);
                 paths.Add(ip);
             }
+
+            // ---------------- Sauts-de-mouton : tabliers surélevés avec rampes ----------------
+            BuildFlyovers(pendingFlyovers, roads, bridgeSegs, bridgeHw, bridgeY, bridgeFly, ref flyoverCount, ref flyoverLen);
 
             // ---------------- Stations-service (emprises calculées avant les bâtiments) ----------------
             // Chaque station du jeu est posée au bord de la rue la plus proche : son terrain reste libre de bâtiments OSM.
@@ -1025,7 +1058,7 @@ namespace BalulaMoto.EditorTools
                         Vector2 bmid = (p0 + p1) * 0.5f + o * (bridgeHw[bi] + BridgeWalk + BridgeParapet * 0.5f);
                         if (!InRange(bmid) || InDeck(bmid, 0.3f)) continue;
                         if (RoadClearance(carriage, carriageHw, (p0 + p1) * 0.5f + o * (bridgeHw[bi] + 0.9f)) < 0.2f) continue;
-                        BridgeSide(edges, p0, p1, o, bridgeHw[bi], bridgeY[bi], true, RoadClearance(carriage, carriageHw, bmid) >= 0.35f, k % 2 == 0, k, k + 1);
+                        BridgeSide(edges, p0, p1, o, bridgeHw[bi], bridgeY[bi], true, RoadClearance(carriage, carriageHw, bmid) >= 0.35f, k % 2 == 0, bridgeFly[bi], k, k + 1);
                     }
                 }
             }
@@ -1639,7 +1672,7 @@ namespace BalulaMoto.EditorTools
             iw.waterHw = riverSegHw;
             report.Append(RiverReport());
             report.Append("Eau : ").Append(waterWays).Append(" cours d'eau tracés (").Append((waterLen / 1000f).ToString("0.0")).Append(" km). Ponts : ").Append(bridgeWays)
-                  .Append(" tronçons marqués « pont » (").Append((bridgeLen / 1000f).ToString("0.00")).Append(" km) avec parapets. Fenêtres éclairées la nuit : ").Append(litWindows)
+                  .Append(" tronçons marqués « pont » (").Append((bridgeLen / 1000f).ToString("0.00")).Append(" km) avec parapets, dont ").Append(flyoverCount).Append(" sauts-de-mouton (").Append((flyoverLen / 1000f).ToString("0.00")).Append(" km de tablier surélevé). Fenêtres éclairées la nuit : ").Append(litWindows)
                   .Append(". Bâtiments OSM écartés des terrains des monuments : ").Append(skippedLand).Append(".\n");
             report.Append("Import ").Append(System.DateTime.Now.ToString("yyyy-MM-dd HH:mm")).Append(" — ").Append(Path.GetFileName(osmPath)).Append('\n');
             report.Append("Origine ").Append(originLat.ToString(CultureInfo.InvariantCulture)).Append(", ").Append(originLon.ToString(CultureInfo.InvariantCulture)).Append(" · rayon ").Append(radius.ToString("0")).Append(" m\n");
@@ -2323,6 +2356,103 @@ namespace BalulaMoto.EditorTools
                     }
                 }
             return false;
+        }
+
+        /// <summary>Un pont surélevé (saut-de-mouton) en attente de son tablier : la chaussée au sol est ignorée,
+        /// le tablier est construit dans BuildFlyovers une fois les cours d'eau connus.</summary>
+        private class FlyoverWay
+        {
+            public List<Vector2> Pts;
+            public float Width;
+            public SurfaceKind Surface;
+            public int Rank;
+        }
+
+        private const float FlyoverDeck = 5.5f; // hauteur du tablier (dégagement de 4,5 m sous la poutre)
+        private const float FlyoverRamp = 70f;  // longueur des rampes d'accès
+
+        /// <summary>Hauteur du tablier d'un saut-de-mouton à la distance s (rampe douce aux deux bouts, plat au milieu).</summary>
+        private static float FlyoverHeight(float s, float total)
+        {
+            float r = Mathf.Min(FlyoverRamp, total * 0.4f);
+            if (r <= 0.01f) return FlyoverDeck;
+            float t;
+            if (s < r) t = s / r;
+            else if (s > total - r) t = (total - s) / r;
+            else return FlyoverDeck;
+            t = Mathf.Clamp01(t);
+            return FlyoverDeck * t * t * (3f - 2f * t);
+        }
+
+        /// <summary>Vrai si un pont passe sur un cours d'eau (un point d'eau à moins de 12 m d'un de ses segments).</summary>
+        private static bool BridgeOverWater(Dictionary<long, List<Vector2>> grid, List<Vector2> pts)
+        {
+            for (int i = 0; i < pts.Count - 1; i++)
+            {
+                Vector2 a = pts[i], b = pts[i + 1];
+                int x0 = Mathf.FloorToInt(Mathf.Min(a.x, b.x) / 50f), x1 = Mathf.FloorToInt(Mathf.Max(a.x, b.x) / 50f);
+                int z0 = Mathf.FloorToInt(Mathf.Min(a.y, b.y) / 50f), z1 = Mathf.FloorToInt(Mathf.Max(a.y, b.y) / 50f);
+                if ((long)(x1 - x0 + 1) * (z1 - z0 + 1) > 400) continue;
+                for (int gz = z0; gz <= z1; gz++)
+                    for (int gx = x0; gx <= x1; gx++)
+                    {
+                        long k = ((long)gx << 32) ^ (uint)gz;
+                        List<Vector2> l;
+                        if (!grid.TryGetValue(k, out l)) continue;
+                        foreach (Vector2 q in l)
+                            if (SegDist(q, a, b) < 12f) return true;
+                    }
+            }
+            return false;
+        }
+
+        /// <summary>Tabliers des sauts-de-mouton : chaussée surélevée avec rampes douces aux deux bouts, parapets
+        /// et trottoirs à hauteur du tablier (le pont sur une rivière, lui, reste au ras de l'eau). La route du dessous
+        /// passe librement : la face extérieure du tablier s'arrête à 1 m sous le tablier, pas au sol.</summary>
+        private void BuildFlyovers(List<FlyoverWay> flyovers, Dictionary<string, MeshBatch> roads,
+                                   List<Vector4> bridgeSegs, List<float> bridgeHw, List<float> bridgeY, List<bool> bridgeFly,
+                                   ref int count, ref float length)
+        {
+            foreach (FlyoverWay f in flyovers)
+            {
+                List<Vector2> pts = f.Pts;
+                float total = 0f;
+                float[] cum = new float[pts.Count];
+                for (int i = 1; i < pts.Count; i++) { total += Vector2.Distance(pts[i - 1], pts[i]); cum[i] = total; }
+                if (total < 10f) continue;
+                count++;
+                length += total;
+                for (int i = 0; i < pts.Count - 1; i++)
+                {
+                    Vector2 a = pts[i], b = pts[i + 1];
+                    if (!InRange(a) && !InRange(b)) continue;
+                    Vector2 dir = b - a;
+                    float len = dir.magnitude;
+                    if (len < 0.05f) continue;
+                    dir /= len;
+                    float ext = Mathf.Min(f.Width * 0.5f, len * 0.5f);
+                    float h0 = FlyoverHeight(cum[i], total), h1 = FlyoverHeight(cum[i + 1], total);
+                    bridgeSegs.Add(new Vector4(a.x, a.y, b.x, b.y));
+                    bridgeHw.Add(f.Width * 0.5f);
+                    bridgeY.Add((h0 + h1) * 0.5f);
+                    bridgeFly.Add(true);
+                    Vector2 left = new Vector2(-dir.y, dir.x) * (f.Width * 0.5f);
+                    Vector2 a2 = i > 0 ? a - dir * ext : a;
+                    Vector2 b2 = i < pts.Count - 2 ? b + dir * ext : b;
+                    float ha2 = FlyoverHeight(Mathf.Max(0f, cum[i] - ext), total);
+                    float hb2 = FlyoverHeight(Mathf.Min(total, cum[i + 1] + ext), total);
+                    Vector2Int c = Cell((a + b) * 0.5f);
+                    MeshBatch mb = Batch(roads, c.x + "_" + c.y + "_" + f.Surface);
+                    float segLen = Vector2.Distance(a2, b2);
+                    int pieces = Mathf.Max(1, Mathf.CeilToInt(segLen / 20f));
+                    for (int k = 0; k < pieces; k++)
+                    {
+                        Vector2 p0 = Vector2.Lerp(a2, b2, k / (float)pieces), p1 = Vector2.Lerp(a2, b2, (k + 1) / (float)pieces);
+                        float y0 = Mathf.Lerp(ha2, hb2, k / (float)pieces), y1 = Mathf.Lerp(ha2, hb2, (k + 1) / (float)pieces);
+                        mb.Quad(V3(p0 + left, y0), V3(p1 + left, y1), V3(p1 - left, y1), V3(p0 - left, y0));
+                    }
+                }
+            }
         }
 
         private void GreenPolygon(OsmData d, OsmWay w, Dictionary<string, string> tags, GreenAreas greens)
