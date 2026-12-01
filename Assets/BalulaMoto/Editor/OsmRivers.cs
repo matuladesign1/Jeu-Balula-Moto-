@@ -449,8 +449,9 @@ namespace BalulaMoto.EditorTools
         }
 
         /// <summary>Un côté de pont le long de la chaussée, de p0 à p1 (points de l'axe) : bordure, trottoir, parapet et
-        /// garde-corps (ou simple bordure sur un caniveau), face extérieure du tablier.</summary>
-        private void BridgeSide(Dictionary<string, MeshBatch> edges, Vector2 p0, Vector2 p1, Vector2 o, float hw, float yRoad, bool big, bool parapet, bool post, float u0, float u1)
+        /// garde-corps (ou simple bordure sur un caniveau), face extérieure du tablier. Sur un saut-de-mouton (fly),
+        /// la face extérieure s'arrête à 1 m sous le tablier pour laisser passer la route du dessous.</summary>
+        private void BridgeSide(Dictionary<string, MeshBatch> edges, Vector2 p0, Vector2 p1, Vector2 o, float hw, float yRoad, bool big, bool parapet, bool post, bool fly, float u0, float u1)
         {
             Vector2Int c = Cell((p0 + p1) * 0.5f);
             MeshBatch deck = Batch(edges, c.x + "_" + c.y + "_pont"), under = Batch(edges, c.x + "_" + c.y + "_pontb");
@@ -458,7 +459,7 @@ namespace BalulaMoto.EditorTools
             float yTop = yRoad + 0.15f;
             Side(deck, p0, p1, o, hw, yRoad - 0.01f, yTop, -out3, u0, u1);
             Top(deck, p0, p1, o, hw, hw + BridgeWalk, yTop, u0, u1);
-            Side(under, p0, p1, o, hw + BridgeWalk + BridgeParapet, BridgeUnder, yTop, out3, u0, u1);
+            Side(under, p0, p1, o, hw + BridgeWalk + BridgeParapet, fly ? yRoad - 1.0f : BridgeUnder, yTop, out3, u0, u1);
             if (!parapet) return;
             Vector2 q0 = p0 + o * (hw + BridgeWalk + BridgeParapet * 0.5f), q1 = p1 + o * (hw + BridgeWalk + BridgeParapet * 0.5f);
             if (big)
@@ -488,7 +489,7 @@ namespace BalulaMoto.EditorTools
                         Vector2 p0 = Vector2.Lerp(a, b, k / (float)steps), p1 = Vector2.Lerp(a, b, (k + 1) / (float)steps);
                         Vector2 mid = (p0 + p1) * 0.5f + o * (x.Hw + BridgeWalk + BridgeParapet * 0.5f);
                         bool parapet = RoadClearance(carriage, carriageHw, mid) >= 0.35f;
-                        BridgeSide(edges, p0, p1, o, x.Hw, x.YRoad, x.Big, parapet, k % 2 == 0, (t0 + (t1 - t0) * k / steps) * 0.5f, (t0 + (t1 - t0) * (k + 1) / steps) * 0.5f);
+                        BridgeSide(edges, p0, p1, o, x.Hw, x.YRoad, x.Big, parapet, k % 2 == 0, false, (t0 + (t1 - t0) * k / steps) * 0.5f, (t0 + (t1 - t0) * (k + 1) / steps) * 0.5f);
                     }
                     // Bouts du trottoir
                     Vector2Int cc = Cell(a);
