@@ -3,7 +3,7 @@
 // Remplace les listes défilantes (ScrollRect) des écrans Menu / Garage /
 // Pause par des contrôles fixes, comme dans les grands jeux vidéo :
 //   - TabBar : onglets segmentés, un seul visible à la fois ;
-//   - Grid : grille fixe de boutons (colonnes fixes, hauteur fixe) ;
+//   - lignes fixes de boutons (UIKit.Row) : grilles 2 colonnes sans défilement ;
 //   - PagerBar : boutons ‹ › + indicateur « Page 1 / 3 » + points.
 // Aucun de ces contrôles ne défile : chaque page tient entièrement à
 // l'écran, on change de page avec un bouton, jamais en glissant.
