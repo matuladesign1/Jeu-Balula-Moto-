@@ -757,7 +757,7 @@ namespace BalulaMoto.EditorTools
             List<ImportedPlace> places = new List<ImportedPlace>();
             List<ImportedPath> paths = new List<ImportedPath>();
             StringBuilder report = new StringBuilder();
-            int roadCount = 0, buildingCount = 0, areaCount = 0;
+            int roadCount = 0, buildingCount = 0, areaCount = 0, touristLandmarks = 0;
             Vector2 min = new Vector2(float.MaxValue, float.MaxValue), max = new Vector2(float.MinValue, float.MinValue);
             List<KeyValuePair<float, OsmWay>> majors = new List<KeyValuePair<float, OsmWay>>();
             List<ImportedPath> walks = new List<ImportedPath>();
@@ -1195,7 +1195,19 @@ namespace BalulaMoto.EditorTools
                     foreach (Vector2 p in pts) br = Mathf.Max(br, Vector2.Distance(p, center));
                     buildingSpots.Add(new Vector3(center.x, br, center.y));
                     string bname = Name(w.Tags, null);
-                    if (bname != null) places.Add(Place("osm-b" + w.Id, bname, "batiment", center, 2, false, false));
+                    if (bname != null)
+                    {
+                        // Site touristique : repère visible dans le jeu ; hôtel : simple destination
+                        if (IsTouristSight(w.Tags))
+                        {
+                            ImportedPlace tp = Place("osm-b" + w.Id, bname, "tourisme", center, 7, false, false);
+                            tp.isLandmark = true;
+                            touristLandmarks++;
+                            places.Add(tp);
+                        }
+                        else if (Category(w.Tags) == "tourisme") places.Add(Place("osm-b" + w.Id, bname, "tourisme", center, 3, false, false));
+                        else places.Add(Place("osm-b" + w.Id, bname, "batiment", center, 2, false, false));
+                    }
                 }
             }
 
@@ -1293,8 +1305,10 @@ namespace BalulaMoto.EditorTools
                 bool fuel = n.Tags.TryGetValue("amenity", out v) && v == "fuel";
                 string cat = Category(n.Tags);
                 if (!stop && !fuel && (cat == null || name == null)) continue;
-                int weight = cat == "marche" ? 10 : (cat == "gare" ? 8 : (cat == "sante" || cat == "commerce" ? 6 : (cat == "ecole" || cat == "stade" ? 5 : 3)));
+                bool sight = cat == "tourisme" && IsTouristSight(n.Tags);
+                int weight = sight ? 7 : (cat == "marche" ? 10 : (cat == "gare" ? 8 : (cat == "sante" || cat == "commerce" ? 6 : (cat == "ecole" || cat == "stade" ? 5 : 3))));
                 ImportedPlace np = Place("osm-n" + kv.Key, name ?? (stop ? "Arrêt" : "Station-service"), cat ?? (stop ? "arret" : "carburant"), n.P, weight, stop, fuel);
+                if (sight) { np.isLandmark = true; touristLandmarks++; }
                 if (fuel) ApplyStation(np, "osm-n" + kv.Key);
                 places.Add(np);
             }
@@ -1691,6 +1705,7 @@ namespace BalulaMoto.EditorTools
             report.Append("Couleurs de la carte : toits colorés d'après OpenStreetMap : ").Append(roofFromTag).Append(" par roof:colour et ").Append(roofFromMaterial).Append(" par roof:material (les autres gardent le marron par défaut) ; murs colorés d'après building:colour : ").Append(wallFromTag).Append(".\n");
             report.Append("Arbres des espaces verts : ").Append(treesFromNodes).Append(" arbres étiquetés (natural=tree) posés à leur place et ").Append(treesFromGreen).Append(" semés dans les bois et parcs de la carte.\n");
             report.Append("Lieux de référence :\n").Append(string.Join("\n", refsReport.ToArray()));
+            report.Append("\nSites touristiques : ").Append(touristLandmarks).Append(" repères visibles dans le jeu (musées, attractions, points de vue… ; les hôtels restent de simples destinations).\n");
             iw.report = report.ToString();
             AssetDatabase.SaveAssets();
             EditorSceneManager.MarkSceneDirty(root.scene);
@@ -2506,9 +2521,17 @@ namespace BalulaMoto.EditorTools
             if (t.TryGetValue("shop", out v) && (v == "supermarket" || v == "mall")) return "commerce";
             if (t.TryGetValue("railway", out v) && v == "station") return "gare";
             if (t.TryGetValue("leisure", out v) && v == "stadium") return "stade";
-            if (t.TryGetValue("tourism", out v) && (v == "hotel" || v == "attraction" || v == "museum")) return "tourisme";
+            if (t.TryGetValue("tourism", out v) && (v == "hotel" || v == "attraction" || v == "museum" || v == "artwork" || v == "viewpoint" || v == "gallery" || v == "zoo" || v == "aquarium" || v == "theme_park")) return "tourisme";
             if (t.TryGetValue("aeroway", out v) && v == "aerodrome") return "aeroport";
             return null;
+        }
+
+        /// <summary>Vrai si l'objet est un site à visiter (musée, attraction, point de vue…) : il mérite un repère
+        /// visible dans le jeu. Un hôtel, lui, reste une simple destination sans repère.</summary>
+        private static bool IsTouristSight(Dictionary<string, string> t)
+        {
+            string v;
+            return t.TryGetValue("tourism", out v) && (v == "attraction" || v == "museum" || v == "artwork" || v == "viewpoint" || v == "gallery" || v == "zoo" || v == "aquarium" || v == "theme_park");
         }
 
         private static string Name(Dictionary<string, string> t, string fallback)
