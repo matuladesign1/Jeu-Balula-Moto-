@@ -203,7 +203,8 @@ namespace BalulaMoto.Runtime
                 else if (avenue && row == 0 && !plain && pr.Next(10) < 7) ShopParcel(md, go.transform, c, xr, inward, w, depth, road.rank, pr);
                 else Parcel(md, go.transform, c, xr, inward, w, depth, pr);
                 cell.Parcels++;
-                if (row == 0 && pr.Next(100) < 16)
+                // Étal de vendeur devant la parcelle — jamais sur un boulevard
+                if (row == 0 && pr.Next(100) < 16 && !IsBoulevardRoad(ri))
                 {
                     Vector2 sp = p + inward * (half + 2.2f) + dir * (((float)pr.NextDouble() - 0.5f) * (w - 3f));
                     if (!OnRoad(sp, near, 1.0f) && !InWater(sp, 0.5f)) Stall(md, cellKey, sp, -inward, pr);

@@ -9,6 +9,7 @@
 #if UNITY_EDITOR
 using System.Collections.Generic;
 using System.Globalization;
+using BalulaMoto.Core;
 using BalulaMoto.Runtime;
 using UnityEditor;
 using UnityEngine;
@@ -57,13 +58,70 @@ namespace BalulaMoto.EditorTools
         private Shader solShader, maskShader, waterShader;
         private bool trenchMode;
         private int riverRemoved, riverShallow, riverBig;
-        private float riverKm, riverWallKm;
+        private float riverKm, riverWallKm, riverUnivRemovedM;
         private List<Vector4> riverSegs = new List<Vector4>();
         private List<float> riverSegHw = new List<float>();
+        // Tronçons de l'avenue de l'Université (nom normalisé contenant « universite ») : sert à retirer
+        // l'eau du goudron (le ruisseau est busé sous la chaussée) et à placer la clairère sans station.
+        private readonly List<Vector4> univSegs = new List<Vector4>();
+        private readonly List<float> univSegHw = new List<float>();
 
         private static long GKey(int gx, int gz) { return ((long)gx << 32) ^ (uint)gz; }
         private static long GKey(Vector2 p) { return GKey(Mathf.FloorToInt(p.x / 50f), Mathf.FloorToInt(p.y / 50f)); }
         private static float Cross2(Vector2 a, Vector2 b) { return a.x * b.y - a.y * b.x; }
+
+        /// <summary>Distance minimale entre deux segments (0 s'ils se croisent).</summary>
+        private static float SegSegDist(Vector2 a, Vector2 b, Vector2 c, Vector2 d)
+        {
+            Vector2 x;
+            if (SegHit(a, b, c, d, out x)) return 0f;
+            float m = SegDist(a, c, d);
+            m = Mathf.Min(m, SegDist(b, c, d));
+            m = Mathf.Min(m, SegDist(c, a, b));
+            m = Mathf.Min(m, SegDist(d, a, b));
+            return m;
+        }
+
+        /// <summary>Tronçons de l'avenue de l'Université, à partir des axes de rues déjà dessinés.</summary>
+        private void BuildUnivSegs(List<ImportedRoad> roadAxes)
+        {
+            univSegs.Clear(); univSegHw.Clear();
+            foreach (ImportedRoad ax in roadAxes)
+            {
+                if (string.IsNullOrEmpty(ax.name) || !TextUtil.Normalize(ax.name).Contains("universite")) continue;
+                for (int i = 0; i < ax.pts.Count - 1; i++)
+                {
+                    if ((ax.pts[i + 1] - ax.pts[i]).sqrMagnitude < 0.01f) continue;
+                    univSegs.Add(new Vector4(ax.pts[i].x, ax.pts[i].y, ax.pts[i + 1].x, ax.pts[i + 1].y));
+                    univSegHw.Add(ax.width * 0.5f);
+                }
+            }
+        }
+
+        /// <summary>Distance d'un point à l'axe de l'avenue de l'Université, moins la demi-largeur de la chaussée
+        /// (négative sur le goudron, 0 au bord). +infini si l'avenue n'est pas dans la zone importée.</summary>
+        private float UnivRoadClearance(Vector2 p)
+        {
+            float best = float.MaxValue;
+            for (int i = 0; i < univSegs.Count; i++)
+            {
+                Vector4 s = univSegs[i];
+                float d = SegDist(p, new Vector2(s.x, s.y), new Vector2(s.z, s.w)) - univSegHw[i];
+                if (d < best) best = d;
+            }
+            return best;
+        }
+
+        /// <summary>Vrai si le segment traverse la chaussée de l'avenue de l'Université.</summary>
+        private bool UnivSegCrosses(Vector2 a, Vector2 b)
+        {
+            for (int i = 0; i < univSegs.Count; i++)
+            {
+                Vector4 s = univSegs[i];
+                if (SegSegDist(a, b, new Vector2(s.x, s.y), new Vector2(s.z, s.w)) < univSegHw[i]) return true;
+            }
+            return false;
+        }
 
         private void LoadRiverAssets()
         {
@@ -98,7 +156,7 @@ namespace BalulaMoto.EditorTools
         private void PlanChannels(OsmData d, List<ImportedRoad> roadAxes)
         {
             channels.Clear(); channelGrid.Clear(); crossings.Clear(); crossingGrid.Clear(); allRoads.Clear(); allRoadsHw.Clear();
-            riverRemoved = 0; riverShallow = 0; riverBig = 0; riverKm = 0f; riverWallKm = 0f;
+            riverRemoved = 0; riverShallow = 0; riverBig = 0; riverKm = 0f; riverWallKm = 0f; riverUnivRemovedM = 0f;
             if (!trenchMode) return;
 
             // 1) Tracés OpenStreetMap (portions dans la zone de la carte)
@@ -164,6 +222,46 @@ namespace BalulaMoto.EditorTools
                     if (string.IsNullOrEmpty(a.Name)) a.Name = b.Name;
                     merged = true;
                 }
+                channels.RemoveAll(c => c.P.Count < 2);
+            }
+
+            // 2b) Avenue de l'Université : pas de cours d'eau sur le goudron. En réalité le ruisseau est busé sous la chaussée :
+            // tout tracé d'eau qui traverse l'avenue est coupé à (demi-largeur de la berge + 1 m) du bord du goudron,
+            // pour que ni l'eau ni la tranchée ne touchent l'asphalte. Un cours d'eau qui longe l'avenue (caniveau) n'est pas touché.
+            if (univSegs.Count > 0)
+            {
+                List<Channel> kept = new List<Channel>();
+                foreach (Channel c in channels)
+                {
+                    float hc = c.W * 0.5f + c.Bank;
+                    bool crosses = false;
+                    for (int i = 0; i < c.P.Count - 1 && !crosses; i++)
+                        if (UnivSegCrosses(c.P[i], c.P[i + 1])) crosses = true;
+                    if (!crosses) { kept.Add(c); continue; }
+                    float before = 0f;
+                    for (int i = 1; i < c.P.Count; i++) before += Vector2.Distance(c.P[i - 1], c.P[i]);
+                    float after = 0f;
+                    Channel cur = null;
+                    Vector2 prevKept = Vector2.zero;
+                    bool hasPrev = false;
+                    foreach (Vector2 p in c.P)
+                    {
+                        if (UnivRoadClearance(p) < hc + 1f) { cur = null; hasPrev = false; continue; }
+                        if (cur != null && hasPrev && UnivSegCrosses(prevKept, p)) { cur = null; hasPrev = false; }
+                        if (cur == null)
+                        {
+                            cur = new Channel { Name = c.Name, Kind = c.Kind, W = c.W, Bank = c.Bank, Concrete = c.Concrete };
+                            kept.Add(cur);
+                        }
+                        else after += Vector2.Distance(prevKept, p);
+                        cur.P.Add(p);
+                        prevKept = p;
+                        hasPrev = true;
+                    }
+                    riverUnivRemovedM += before - after;
+                }
+                channels.Clear();
+                channels.AddRange(kept);
                 channels.RemoveAll(c => c.P.Count < 2);
             }
 
@@ -707,7 +805,8 @@ namespace BalulaMoto.EditorTools
             if (!trenchMode) return "Rivières : shaders de tranchée absents, anciens rubans plats conservés.\n";
             return "Rivières en tranchée : " + channels.Count + " tracés (" + riverKm.ToString("0.0") + " km), " + crossings.Count + " ponts construits aux croisements avec les rues (dont " + riverBig +
                    " sur rivière, ruisseau ou canal ; " + riverShallow + " croisements trop rasants laissés sans pont), " + riverRemoved + " bâtiments OSM retirés des berges, " +
-                   riverWallKm.ToString("0.0") + " km de barrières invisibles.\n";
+                   riverWallKm.ToString("0.0") + " km de barrières invisibles." +
+                   (riverUnivRemovedM > 0f ? " Avenue de l'Université : " + riverUnivRemovedM.ToString("0") + " m de cours d'eau retirés du goudron (busés sous la chaussée)." : "") + "\n";
         }
     }
 }

@@ -8,6 +8,37 @@ using UnityEngine.UI;
 namespace BalulaMoto.Runtime
 {
     // =====================================================================
+    // Écran d'ouverture style GTA : titre géant, fond sombre, gros bouton vert COMMENCER.
+    // =====================================================================
+    public class SplashPanel : UIPanel
+    {
+        protected override void Build()
+        {
+            Closable = false;
+            // Fond sombre plein écran : le garage 3D reste visible derrière, en transparence.
+            Image bg = UIKit.Box(Root, "Fond", new Color(0.02f, 0.02f, 0.04f, 0.82f), false);
+            UIKit.Stretch(bg.rectTransform, 0, 0, 0, 0);
+            bg.raycastTarget = false;
+            // Bande néon jaune en haut
+            Image neon = UIKit.Box(Root, "Neon", UIKit.Accent, false);
+            UIKit.Place(neon.rectTransform, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -8f), new Vector2(1100f, 10f));
+            neon.raycastTarget = false;
+            Text title = UIKit.Label(Root, "BALULA MOTO", 150, UIKit.Accent, TextAnchor.MiddleCenter, FontStyle.Bold);
+            UIKit.Place(title.rectTransform, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -150f), new Vector2(1500f, 200f));
+            Outline to = title.gameObject.AddComponent<Outline>();
+            to.effectColor = new Color(0f, 0f, 0f, 0.9f);
+            to.effectDistance = new Vector2(5f, -5f);
+            Text sub = UIKit.Label(Root, "TAXI-MOTO ET TRICYCLE DANS KINSHASA", 42, Color.white, TextAnchor.MiddleCenter, FontStyle.Bold);
+            UIKit.Place(sub.rectTransform, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -360f), new Vector2(1500f, 70f));
+            Text credit = UIKit.Label(Root, "MATULA DESIGN  ·  KINSHASA, RDC", 26, UIKit.TextDim, TextAnchor.MiddleCenter);
+            UIKit.Place(credit.rectTransform, new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0f, -440f), new Vector2(1200f, 44f));
+            MenuStyle.BigButton(Root, "COMMENCER", true, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 90f), new Vector2(560f, 130f), () => ui.ShowMainMenu());
+            Button quit = UIKit.Button(Root, "Quitter", new Color(1f, 1f, 1f, 0.1f), UIKit.Text, 24, () => BalulaGame.Instance.Quit());
+            UIKit.Place((RectTransform)quit.transform, new Vector2(1f, 0f), new Vector2(1f, 0f), new Vector2(-30f, 30f), new Vector2(220f, 64f));
+        }
+    }
+
+    // =====================================================================
     // Menu principal (sélection du mode) : cartes de mode à gauche, cadre d'information sur le garage 3D à droite,
     // BOUTIQUE et ROULER en bas — d'après les captures envoyées par MATULA DESIGN, avec peu de boutons
     // =====================================================================

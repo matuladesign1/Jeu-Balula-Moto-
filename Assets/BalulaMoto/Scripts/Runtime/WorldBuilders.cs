@@ -509,7 +509,7 @@ namespace BalulaMoto.Runtime
             {
                 PlaceRef pr = WorldGeo.Place(p.id, p.name, p.district, p.category, p.position, Mathf.Max(1, p.weight), p.isStop);
                 w.Places.Add(pr);
-                if (p.isStop && stops < 80) { ClientStop.Create(root, pr, false); stops++; }
+                if (p.isStop && stops < 80) { ClientStop.Create(root, pr, false, map.walkPaths); stops++; }
                 if (p.isFuel)
                 {
                     // Vraie station (auvent, pompes, boutique, totem) au bord de la rue ; « faire le plein » sous l'auvent
@@ -563,7 +563,7 @@ namespace BalulaMoto.Runtime
                         if ((cs.transform.position - best).sqrMagnitude < 120f * 120f) { close = true; break; }
                     if (close) continue;
                     PlaceRef stopRef = WorldGeo.Place("arret-" + p.id, "Arrêt " + p.name, p.district, "arret", new Vector3(best.x, 0f, best.z), Mathf.Max(1, p.weight), true);
-                    ClientStop.Create(root, stopRef, false);
+                    ClientStop.Create(root, stopRef, false, map.walkPaths);
                     stops++;
                 }
             }

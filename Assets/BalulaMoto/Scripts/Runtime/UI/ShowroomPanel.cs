@@ -16,8 +16,8 @@ namespace BalulaMoto.Runtime
         private MenuStyle.Header header;
         private Text nameText, ownedText, priceLabel, priceText, countText, sectionTitle, noteText;
         private Image priceBox, nameBox;
-        private Text vSpeed, vAccel, vBrake, vHandle, vTank, vCons, vSeats, vState;
-        private RectTransform fSpeed, fAccel, fBrake, fHandle;
+        private Text vSpeed, vAccel, vGrip, vHandle, vTank, vCons, vSeats, vState;
+        private RectTransform fSpeed, fAccel, fGrip, fHandle;
         private Button tabVehicles, tabDriver, actionButton, upgradeButton, prevButton, nextButton;
         private RectTransform statsPanel;
         private bool driverTab, catalog;
@@ -67,7 +67,7 @@ namespace BalulaMoto.Runtime
             int firstStat = statsPanel.childCount;
             MenuStyle.StatRow(statsPanel, "Vitesse max", 146, out vSpeed, out fSpeed);
             MenuStyle.StatRow(statsPanel, "Accélération", 210, out vAccel, out fAccel);
-            MenuStyle.StatRow(statsPanel, "Freinage", 274, out vBrake, out fBrake);
+            MenuStyle.StatRow(statsPanel, "Adhérence", 274, out vGrip, out fGrip);
             MenuStyle.StatRow(statsPanel, "Maniabilité", 338, out vHandle, out fHandle);
             MenuStyle.Line(statsPanel, "Réservoir", 412, out vTank);
             MenuStyle.Line(statsPanel, "Consommation", 446, out vCons);
@@ -244,9 +244,9 @@ namespace BalulaMoto.Runtime
             float acc = Mathf.Clamp01((14f - st.Accel0To50s) / 11f);
             vAccel.text = Mathf.RoundToInt(acc * 100f) + " %";
             UIKit.SetBar(fAccel, acc);
-            float brk = Mathf.Clamp01(st.BrakeDecel / 9f);
-            vBrake.text = Mathf.RoundToInt(brk * 100f) + " %";
-            UIKit.SetBar(fBrake, brk);
+            float grip = Mathf.Clamp01(st.Grip / 1.5f);
+            vGrip.text = Mathf.RoundToInt(grip * 100f) + " %";
+            UIKit.SetBar(fGrip, grip);
             vHandle.text = Mathf.RoundToInt(st.Stability01 * 100f) + " %";
             UIKit.SetBar(fHandle, st.Stability01);
             vTank.text = st.TankL.ToString("0") + " L";

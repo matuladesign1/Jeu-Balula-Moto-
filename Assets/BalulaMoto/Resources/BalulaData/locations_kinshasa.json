@@ -983,23 +983,6 @@
       "rechercheOsm": "Pont Maréchal|Matadi Bridge|Pont de Matadi|OEBK"
     },
     {
-      "id": "station-av-universite",
-      "nom": "Station-service de l'avenue de l'Université",
-      "nomLocal": "",
-      "categorie": "station-service",
-      "commune": "",
-      "lat": -4.3579931,
-      "lon": 15.3233218,
-      "statutCoordonnees": "verifiee",
-      "sourceCoordonnees": "Lien Google Maps fourni par le créateur (novembre 2026) — coordonnées seules, aucune image reprise",
-      "description": "Station essence sur l'avenue de l'Université (lien du créateur). Le nom de l'enseigne et la commune restent à préciser.",
-      "references": [],
-      "acces": "",
-      "arret": false,
-      "poids": 5,
-      "rechercheOsm": ""
-    },
-    {
       "id": "lieu-createur-1",
       "nom": "Lieu n°1 du créateur (nom à préciser)",
       "nomLocal": "",
