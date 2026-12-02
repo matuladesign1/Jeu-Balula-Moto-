@@ -500,9 +500,9 @@ namespace BalulaMoto.Runtime
             int perPage = 3;
             int pages = UIKitPro.PageCount(ups.Count, perPage);
             upgradePage = Mathf.Clamp(upgradePage, 0, pages - 1);
-            for (int ui = upgradePage * perPage; ui < Mathf.Min(ups.Count, (upgradePage + 1) * perPage); ui++)
+            for (int idx = upgradePage * perPage; idx < Mathf.Min(ups.Count, (upgradePage + 1) * perPage); idx++)
             {
-                UpgradeDef u = ups[ui];
+                UpgradeDef u = ups[idx];
                 int level = v.GetUpgradeLevel(u.id);
                 long cost = S.Garage.UpgradeCost(v, u.id);
                 bool max = level >= u.niveauMax;
