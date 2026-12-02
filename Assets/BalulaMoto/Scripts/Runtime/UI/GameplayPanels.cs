@@ -219,7 +219,7 @@ namespace BalulaMoto.Runtime
                 UIKit.TopLeft(bar, 290, 392 + i * 52, 900, 22);
                 bars.Add(fill);
             }
-            Button ok = UIKit.Button(content, "Continuer", UIKit.Accent, Color.black, 36, () => ui.Close(this));
+            Button ok = UIKit.Button(content, "OK", UIKit.Green, Color.white, 40, () => ui.Close(this));
             UIKit.Place((RectTransform)ok.transform, new Vector2(0.5f, 0f), new Vector2(0.5f, 0f), new Vector2(0f, 6f), new Vector2(520f, 96f));
         }
 

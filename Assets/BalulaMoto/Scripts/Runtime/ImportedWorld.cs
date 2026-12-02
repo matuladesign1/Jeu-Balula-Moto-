@@ -105,6 +105,10 @@ namespace BalulaMoto.Runtime
         /// <summary>Revêtement (BalulaMoto.Core.SurfaceKind).</summary>
         public int surface;
         public int rank;
+        /// <summary>Nombre de voies sur la largeur de la chaussée (marquages blancs).</summary>
+        public int lanes;
+        /// <summary>Vrai si la rue passe en saut-de-mouton (tablier surélevé, pas de chaussée au sol).</summary>
+        public bool flyover;
         public List<Vector2> pts = new List<Vector2>();
     }
 }

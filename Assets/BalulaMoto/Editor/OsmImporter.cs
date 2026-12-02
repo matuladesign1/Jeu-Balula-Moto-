@@ -752,12 +752,15 @@ namespace BalulaMoto.EditorTools
         private void Build(OsmData d)
         {
             Dictionary<string, MeshBatch> roads = new Dictionary<string, MeshBatch>();
+            Dictionary<string, MeshBatch> markings = new Dictionary<string, MeshBatch>();
             Dictionary<string, MeshBatch> houses = new Dictionary<string, MeshBatch>();
             Dictionary<string, MeshBatch> areas = new Dictionary<string, MeshBatch>();
             List<ImportedPlace> places = new List<ImportedPlace>();
             List<ImportedPath> paths = new List<ImportedPath>();
             StringBuilder report = new StringBuilder();
             int roadCount = 0, buildingCount = 0, areaCount = 0, touristLandmarks = 0;
+            float markingKm = 0f;
+            int crosswalkCount = 0;
             Vector2 min = new Vector2(float.MaxValue, float.MaxValue), max = new Vector2(float.MinValue, float.MinValue);
             List<KeyValuePair<float, OsmWay>> majors = new List<KeyValuePair<float, OsmWay>>();
             List<ImportedPath> walks = new List<ImportedPath>();
@@ -775,6 +778,8 @@ namespace BalulaMoto.EditorTools
             List<FlyoverWay> pendingFlyovers = new List<FlyoverWay>();
             int flyoverCount = 0;
             float flyoverLen = 0f;
+            int forcedFlyovers = 0;
+            float forcedFlyoverLen = 0f;
             LoadRiverAssets();
             int bridgeWays = 0, waterWays = 0, skippedLand = 0, litWindows = 0;
             float bridgeLen = 0f, waterLen = 0f;
@@ -801,6 +806,15 @@ namespace BalulaMoto.EditorTools
                 }
             }
 
+            // ---------------- Sauts-de-mouton forcés : centres convertis en coordonnées locales (origine de l'import) ----------------
+            List<ForcedZone> forcedZones = new List<ForcedZone>();
+            foreach (ForcedFlyover r in ForcedFlyovers)
+            {
+                double ffx, ffz;
+                GeoProjection.ToLocal(r.Lat, r.Lon, originLat, originLon, out ffx, out ffz);
+                forcedZones.Add(new ForcedZone { C = new Vector2((float)ffx, (float)ffz), R = r.Radius, Road = r.RoadName, Name = r.Name });
+            }
+
             // ---------------- Routes ----------------
             foreach (OsmWay w in d.Ways)
             {
@@ -813,9 +827,12 @@ namespace BalulaMoto.EditorTools
                 foreach (Vector2 p in pts) if (InRange(p)) { any = true; break; }
                 if (!any) continue;
                 float width = RoadWidth[hw];
-                string lanes;
-                int nl;
-                if (w.Tags.TryGetValue("lanes", out lanes) && int.TryParse(lanes, out nl) && nl > 0) width = Mathf.Max(width, nl * 3.2f + 1f);
+                string lanesTag;
+                int nl = 0;
+                if (w.Tags.TryGetValue("lanes", out lanesTag) && int.TryParse(lanesTag, out nl) && nl > 0) width = Mathf.Max(width, nl * 3.2f + 1f);
+                string owTag;
+                bool oneway = w.Tags.TryGetValue("oneway", out owTag) && owTag == "yes";
+                int lanes = LaneCount(width, nl, oneway);
                 SurfaceKind surface = Surface(w, hw);
                 int rank;
                 if (!RoadRank.TryGetValue(hw.Replace("_link", ""), out rank)) rank = 2;
@@ -823,13 +840,20 @@ namespace BalulaMoto.EditorTools
                 string bridgeTag;
                 bool isBridge = w.Tags.TryGetValue("bridge", out bridgeTag) && bridgeTag != "no";
                 if (isBridge) bridgeWays++;
+                string roadName = Name(w.Tags, null);
+                string jTag;
+                bool isRoundabout = w.Tags.TryGetValue("junction", out jTag) && jTag == "roundabout";
                 // Saut-de-mouton : pont qui ne passe pas sur l'eau — son tablier sera surélevé avec des rampes (BuildFlyovers)
                 bool isFlyover = false;
                 if (isBridge)
                 {
                     isFlyover = !BridgeOverWater(waterGrid, pts);
-                    if (isFlyover) pendingFlyovers.Add(new FlyoverWay { Pts = pts, Width = width, Surface = surface, Rank = rank });
+                    if (isFlyover) pendingFlyovers.Add(new FlyoverWay { Pts = pts, Width = width, Surface = surface, Rank = rank, Lanes = lanes });
                 }
+                // Sauts-de-mouton forcés (Échangeur de Limete) : tronçons concernés, sans tag bridge=* dans OSM.
+                // Le rond-point lui-même reste au sol : seul le boulevard qui le survole est surélevé.
+                List<Vector2> forcedRun = new List<Vector2>();
+                bool forcedAny = false;
                 for (int i = 0; i < pts.Count - 1; i++)
                 {
                     Vector2 a = pts[i], b = pts[i + 1];
@@ -841,6 +865,14 @@ namespace BalulaMoto.EditorTools
                     min = Vector2.Min(min, Vector2.Min(a, b));
                     max = Vector2.Max(max, Vector2.Max(a, b));
                     if (isFlyover) continue; // pas de chaussée au sol : le tablier est construit dans BuildFlyovers
+                    if (!isRoundabout && IsForcedFlyoverSegment(a, b, roadName, forcedZones))
+                    {
+                        forcedAny = true;
+                        if (forcedRun.Count == 0 || forcedRun[forcedRun.Count - 1] != a) forcedRun.Add(a);
+                        forcedRun.Add(b);
+                        continue; // pas de chaussée au sol : le tablier est construit dans BuildFlyovers
+                    }
+                    FlushForcedRun(forcedRun, width, surface, rank, lanes, pendingFlyovers, ref forcedFlyovers, ref forcedFlyoverLen);
                     if (isBridge) { bridgeSegs.Add(new Vector4(a.x, a.y, b.x, b.y)); bridgeHw.Add(width * 0.5f); bridgeY.Add(y); bridgeFly.Add(false); }
                     Vector2 left = new Vector2(-dir.y, dir.x) * (width * 0.5f);
                     Vector2 a2 = i > 0 ? a - dir * Mathf.Min(width * 0.5f, len * 0.5f) : a;
@@ -864,11 +896,12 @@ namespace BalulaMoto.EditorTools
                         spawnHeading = Mathf.Atan2(dir.x, dir.y) * Mathf.Rad2Deg;
                     }
                 }
+                FlushForcedRun(forcedRun, width, surface, rank, lanes, pendingFlyovers, ref forcedFlyovers, ref forcedFlyoverLen);
                 roadCount++;
                 // Portions de la rue dans la zone : axes (parcelles, carte), trottoirs, boucles de circulation
+                bool noGround = isFlyover || forcedAny; // tablier surélevé : ni boucle de circulation ni trottoir au sol sur ce tronçon
                 {
                     List<Vector2> run = new List<Vector2>();
-                    string roadName = Name(w.Tags, null);
                     for (int i = 0; i <= pts.Count; i++)
                     {
                         bool inside = i < pts.Count && InRange(pts[i]);
@@ -877,16 +910,16 @@ namespace BalulaMoto.EditorTools
                         {
                             if (roadPoints < 250000)
                             {
-                                ImportedRoad axis = new ImportedRoad { name = roadName ?? "", width = width, rank = rank, surface = (int)surface };
+                                ImportedRoad axis = new ImportedRoad { name = roadName ?? "", width = width, rank = rank, surface = (int)surface, lanes = lanes, flyover = noGround };
                                 axis.pts.AddRange(run);
                                 roadAxes.Add(axis);
                                 roadPoints += run.Count;
                                 float runLen = 0f;
                                 for (int k = 0; k < run.Count - 1; k++) runLen += Vector2.Distance(run[k], run[k + 1]);
-                                if (rank >= 3 && !isFlyover && hw != "service" && hw != "track" && runLen >= 60f)
+                                if (rank >= 3 && !noGround && hw != "service" && hw != "track" && runLen >= 60f)
                                     trafficCandidates.Add(new KeyValuePair<float, ImportedRoad>(runLen, axis));
                             }
-                            if (rank >= 2 && rank <= 8 && !isFlyover && hw != "service" && hw != "track" && walkPoints < 160000)
+                            if (rank >= 2 && rank <= 8 && !noGround && hw != "service" && hw != "track" && walkPoints < 160000)
                             {
                                 foreach (float side in new[] { 1f, -1f })
                                 {
@@ -924,24 +957,32 @@ namespace BalulaMoto.EditorTools
             }
 
             // ---------------- Sauts-de-mouton : tabliers surélevés avec rampes ----------------
-            BuildFlyovers(pendingFlyovers, roads, bridgeSegs, bridgeHw, bridgeY, bridgeFly, ref flyoverCount, ref flyoverLen);
+            BuildFlyovers(pendingFlyovers, roads, bridgeSegs, bridgeHw, bridgeY, bridgeFly, ref flyoverCount, ref flyoverLen, markings, ref markingKm);
 
             // ---------------- Stations-service (emprises calculées avant les bâtiments) ----------------
             // Chaque station du jeu est posée au bord de la rue la plus proche : son terrain reste libre de bâtiments OSM.
             GameDatabase db = DataLoader.LoadAll(new List<string>());
             List<KeyValuePair<string, Vector2>> fuelSpots = new List<KeyValuePair<string, Vector2>>();
+            // Avenue de l'Université : pas de station-service à cet endroit — en réalité, grand espace vide avec des arbres.
+            // L'entrée a été retirée de locations_kinshasa.json ; ce garde-fou empêche aussi qu'un nœud amenity=fuel
+            // d'OpenStreetMap la recrée au même endroit (rayon 80 m autour de l'ancien emplacement).
+            double nfx, nfz;
+            GeoProjection.ToLocal(-4.3579931, 15.3233218, originLat, originLon, out nfx, out nfz);
+            Vector2 noFuelUniv = new Vector2((float)nfx, (float)nfz);
             foreach (LocationDef loc in db.Locations)
             {
                 if (!loc.HasCoordinates || loc.categorie != "station-service") continue;
                 double fx, fz;
                 GeoProjection.ToLocal(loc.lat, loc.lon, originLat, originLon, out fx, out fz);
                 Vector2 fp = new Vector2((float)fx, (float)fz);
-                if (InRange(fp)) fuelSpots.Add(new KeyValuePair<string, Vector2>(loc.id, fp));
+                if (!InRange(fp) || loc.id == "station-av-universite" || (fp - noFuelUniv).sqrMagnitude < 80f * 80f) continue;
+                fuelSpots.Add(new KeyValuePair<string, Vector2>(loc.id, fp));
             }
             foreach (KeyValuePair<long, OsmNode> kv in d.Nodes)
             {
                 string fv;
                 if (kv.Value.Tags == null || !kv.Value.Tags.TryGetValue("amenity", out fv) || fv != "fuel" || !InRange(kv.Value.P)) continue;
+                if ((kv.Value.P - noFuelUniv).sqrMagnitude < 80f * 80f) continue;
                 fuelSpots.Add(new KeyValuePair<string, Vector2>("osm-n" + kv.Key, kv.Value.P));
             }
             List<ImportedPlace> fuelAreas = new List<ImportedPlace>();
@@ -956,6 +997,7 @@ namespace BalulaMoto.EditorTools
                 foreach (Vector2 q in fpts) fc += q;
                 fc /= fpts.Count;
                 if (!InRange(fc)) continue;
+                if ((fc - noFuelUniv).sqrMagnitude < 80f * 80f) continue; // avenue de l'Université : pas de station ici
                 fuelSpots.Add(new KeyValuePair<string, Vector2>("osm-w" + w.Id, fc));
                 fuelAreas.Add(Place("osm-w" + w.Id, Name(w.Tags, "Station-service"), "carburant", fc, 4, false, true));
             }
@@ -975,6 +1017,30 @@ namespace BalulaMoto.EditorTools
                 if (dup) { duplicateFuel.Add(fs.Key); continue; }
                 lotList.Add(new Vector4(lo.x, lo.y, ln.x, ln.y));
                 stationLots[fs.Key] = new KeyValuePair<Vector4, bool>(new Vector4(lo.x, lo.y, ln.x, ln.y), big);
+            }
+
+            // Clairère à la place de l'ancienne station de l'avenue de l'Université : grand espace vide avec
+            // seulement des arbres, 4 m après les parcelles. On calcule l'emprise de l'ancien terrain (sans
+            // construire de station) pour la garder libre de bâtiments et de parcelles, et y semer des arbres.
+            Vector2 univClearC = Vector2.zero;
+            float univClearR = 0f;
+            List<Vector2> univClearPoly = null;
+            int univClearTrees = 0;
+            {
+                Vector2 clo, cln;
+                bool cbig;
+                if (FuelStations.Plan(roadAxes, noFuelUniv, out clo, out cln, out cbig))
+                {
+                    Vector2 csz = FuelStations.LotSize(cbig);
+                    Vector2 ct = new Vector2(-cln.y, cln.x);
+                    univClearC = clo + cln * (csz.y * 0.5f);
+                    univClearR = Mathf.Sqrt(csz.x * csz.x + csz.y * csz.y) * 0.5f + 4f;
+                    Vector2 c0 = clo - ct * (csz.x * 0.5f + 4f);
+                    Vector2 c1 = clo + ct * (csz.x * 0.5f + 4f);
+                    Vector2 c2 = c1 + cln * (csz.y + 4f);
+                    Vector2 c3 = c0 + cln * (csz.y + 4f);
+                    univClearPoly = new List<Vector2> { c0, c1, c2, c3 };
+                }
             }
 
             // ---------------- Grille des chaussées (bâtiments posés sur une rue) ----------------
@@ -1002,6 +1068,7 @@ namespace BalulaMoto.EditorTools
             }
 
             // ---------------- Cours d'eau en tranchée : tracés, berges, ponts aux croisements ----------------
+            BuildUnivSegs(roadAxes); // tronçons de l'avenue de l'Université (retrait de l'eau du goudron, clairère)
             PlanChannels(d, roadAxes);
 
             // ---------------- Monuments : emplacement, esplanade clôturée ; ronds-points ; cité Motel Fikin ----------------
@@ -1082,6 +1149,9 @@ namespace BalulaMoto.EditorTools
             foreach (KeyValuePair<long, int> kv in nodeUse) if (kv.Value >= 2) junctions.Add(kv.Key);
             float edgeLength = 0f;
             foreach (ImportedRoad axis in roadAxes) edgeLength += RoadEdges(axis, edges, junctions, lotList, bdIndex, twinFinder);
+
+            // ---------------- Marquages blancs (lignes de voies, passages piétons) ----------------
+            DrawRoadMarkings(roadAxes, junctions, markings, ref markingKm, ref crosswalkCount);
             int edgeVerts = 0;
             foreach (MeshBatch eb in edges.Values) edgeVerts += eb.V.Count;
 
@@ -1117,6 +1187,7 @@ namespace BalulaMoto.EditorTools
                     center /= pts.Count;
                     if (!InRange(center)) continue;
                     if (InStationLot(lotList, pts, center)) { skippedStations++; continue; }
+                    if (univClearR > 0f && (center - univClearC).sqrMagnitude < univClearR * univClearR) { skippedStations++; continue; } // clairère de l'avenue de l'Université : aucun bâtiment
                     if (enclosures.Count > 0 && InEnclosure(pts, center) && !KeepBuilding(w.Tags, center)) { skippedLand++; continue; }
                     if (roundabouts.Count > 0 && InRoundabout(pts, center)) { skippedRound++; continue; }
                     if (citePoly != null && (center - citePoly[0]).sqrMagnitude < 900f * 900f)
@@ -1215,6 +1286,26 @@ namespace BalulaMoto.EditorTools
             int treesFromNodes = 0, treesFromGreen = 0;
             ScatterGreenTrees(d, carriage, carriageHw, buildingSpots, ref treesFromNodes, ref treesFromGreen);
 
+            // Arbres de la clairère de l'avenue de l'Université (ancien terrain de la station) : 1 arbre / 100 m²
+            if (univClearPoly != null)
+            {
+                System.Random crnd = new System.Random(20261202);
+                float carea = 0f;
+                for (int ci = 0, cj = univClearPoly.Count - 1; ci < univClearPoly.Count; cj = ci++)
+                    carea += (univClearPoly[cj].x + univClearPoly[ci].x) * (univClearPoly[cj].y - univClearPoly[ci].y);
+                carea = Mathf.Abs(carea) * 0.5f;
+                int wanted = Mathf.RoundToInt(carea / 100f);
+                for (int attempt = 0; attempt < wanted * 20 && univClearTrees < wanted; attempt++)
+                {
+                    float u = (float)crnd.NextDouble(), v = (float)crnd.NextDouble();
+                    Vector2 q = univClearPoly[0] + (univClearPoly[1] - univClearPoly[0]) * u + (univClearPoly[3] - univClearPoly[0]) * v;
+                    if ((q - univClearC).sqrMagnitude > univClearR * univClearR) continue;
+                    if (RoadClearance(carriage, carriageHw, q) < 2.5f) continue;
+                    treeSpots.Add(new Vector3(q.x, 5.2f + (float)crnd.NextDouble() * 2.6f, q.y));
+                    univClearTrees++;
+                }
+            }
+
             // ---------------- Eau, verdure ----------------
             foreach (OsmWay w in d.Ways) AddArea(d, w, w.Tags, areas, ref areaCount);
             foreach (OsmRelation rel in d.Relations)
@@ -1250,8 +1341,12 @@ namespace BalulaMoto.EditorTools
                 List<Vector2> wp = Points(d, w, out wcomplete);
                 if (wp.Count < 2) continue;
                 bool anyIn = false;
+                // Avenue de l'Université : le cours d'eau qui la traverse est busé — on le coupe au même endroit que la tranchée
+                bool wayCrossesUniv = false;
+                for (int i = 0; i < wp.Count - 1 && !wayCrossesUniv; i++)
+                    if (UnivSegCrosses(wp[i], wp[i + 1])) wayCrossesUniv = true;
                 ImportedRoad wAxis = new ImportedRoad { name = Name(w.Tags, "") , width = ww, rank = 0 };
-                foreach (Vector2 q in wp) if (InRange(q)) wAxis.pts.Add(q);
+                foreach (Vector2 q in wp) if (InRange(q) && (!wayCrossesUniv || UnivRoadClearance(q) >= ww * 0.5f + 1f)) wAxis.pts.Add(q);
                 if (wAxis.pts.Count >= 2) waterAxes.Add(wAxis);
                 for (int i = 0; i < wp.Count - 1; i++)
                 {
@@ -1264,6 +1359,8 @@ namespace BalulaMoto.EditorTools
                     anyIn = true;
                     waterLen += len;
                     if (trenchMode) continue; // tranchée construite à part (OsmRivers.cs) ; ici l'ancien ruban plat
+                    // Avenue de l'Université : pas d'eau sur le goudron (busé) — même règle qu'en mode tranchée
+                    if (wayCrossesUniv && (UnivSegCrosses(a, b) || UnivRoadClearance((a + b) * 0.5f) < ww * 0.5f + Mathf.Clamp(ww * 0.18f, 0.8f, 3f) + 0.5f)) continue;
                     Vector2 left = new Vector2(-dir.y, dir.x) * (ww * 0.5f);
                     Vector2 a2 = a - dir * Mathf.Min(ww * 0.5f, len * 0.5f), b2 = b + dir * Mathf.Min(ww * 0.5f, len * 0.5f);
                     int pieces = Mathf.Max(1, Mathf.CeilToInt(Vector2.Distance(a2, b2) / 20f));
@@ -1498,6 +1595,11 @@ namespace BalulaMoto.EditorTools
                 if (kind == "fondplat") eg.AddComponent<SurfaceZone>().Kind = SurfaceKind.Caniveau;
                 if (kind == "milieu") eg.AddComponent<SurfaceZone>().Kind = SurfaceKind.Goudron;
             }
+            foreach (KeyValuePair<string, MeshBatch> kv in markings)
+            {
+                GameObject mg = Emit(root, "Marquages_" + kv.Key, kv.Value, Mat(mats, "MarquageBlanc", shader, Color.white, matAsset, ref firstMat), meshAsset, ref firstMesh, true, ref idx);
+                mg.AddComponent<SurfaceZone>().Kind = SurfaceKind.Goudron;
+            }
             foreach (KeyValuePair<string, MeshBatch> kv in houses)
             {
                 bool roof = kv.Key.Contains("_toit");
@@ -1589,6 +1691,7 @@ namespace BalulaMoto.EditorTools
             // Modèles 3D des monuments (convertis par scripts/convertir_monuments.py)
             List<Vector3> clearZones = new List<Vector3>();
             clearZones.AddRange(extraClear);
+            if (univClearR > 0f) clearZones.Add(new Vector3(univClearC.x, univClearR, univClearC.y)); // clairère de l'avenue de l'Université : libre de parcelles
             foreach (Enclosure e in enclosures)
             {
                 float rr = Mathf.Min(e.Hx, e.Hz) + Mathf.Max(4f, e.Clear);
@@ -1693,6 +1796,7 @@ namespace BalulaMoto.EditorTools
             report.Append("Stations-service : ").Append(stationLots.Count).Append(" construites (").Append(duplicateFuel.Count).Append(" doublons fusionnés) ; bâtiments OSM écartés : ")
                   .Append(skippedStations).Append(" sur les stations, ").Append(skippedRoads).Append(" posés sur une chaussée. Bords de rues (caniveaux, bordures) : ")
                   .Append((edgeLength / 1000f).ToString("0")).Append(" km (").Append(edgeVerts).Append(" sommets). Chantiers : ").Append(works.Count).Append(".\n");
+            if (univClearR > 0f) report.Append("Avenue de l'Université : station-service retirée de la chaussée ; à la place, espace vide avec ").Append(univClearTrees).Append(" arbres, 4 m après les parcelles (aucun bâtiment, aucune parcelle).\n");
             report.Append(lieuxReport.ToString());
             report.Append("Arbres posés à l'import (modèles fournis par MATULA DESIGN, en jeu) : ").Append(treeSpots.Count).Append(" ; bâtiments OSM retirés des ronds-points : ").Append(skippedRound)
                   .Append(", de la cité Motel Fikin : ").Append(skippedPlaces).Append(". Milieux des boulevards cités sans bordure ni sable : ").Append(twinSides)
@@ -1702,6 +1806,8 @@ namespace BalulaMoto.EditorTools
                   .Append((bdIndex.StripLength / 1000f).ToString("0.00")).Append(" km, ").Append(skippedGreen).Append(" bâtiments OSM retirés (espaces verts OSM : ")
                   .Append(greenAreas.Count).Append(").\n");
             report.Append(roadCount).Append(" routes, ").Append(buildingCount).Append(" bâtiments, ").Append(areaCount).Append(" surfaces (eau/verdure), ").Append(places.Count).Append(" lieux, ").Append(paths.Count).Append(" boucles de circulation, ").Append(walks.Count).Append(" trottoirs.\n");
+            report.Append("Marquages blancs : ").Append(markingKm.ToString("0.0")).Append(" km de chaussées marquées (lignes de rive, séparateurs de voies), ").Append(crosswalkCount).Append(" passages piétons aux carrefours.\n");
+            report.Append("Sauts-de-mouton forcés : ").Append(forcedFlyovers).Append(" (").Append(forcedFlyoverLen.ToString("0")).Append(" m) — Échangeur de Limete (boulevard Lumumba). Les 2 sauts-de-mouton vers Kikwit ne sont pas placés : leurs positions ne sont connues ni en coordonnées, ni par un tag OSM vérifiable — à ajouter dans la liste ForcedFlyovers quand le créateur les pointera sur la carte.\n");
             report.Append("Couleurs de la carte : toits colorés d'après OpenStreetMap : ").Append(roofFromTag).Append(" par roof:colour et ").Append(roofFromMaterial).Append(" par roof:material (les autres gardent le marron par défaut) ; murs colorés d'après building:colour : ").Append(wallFromTag).Append(".\n");
             report.Append("Arbres des espaces verts : ").Append(treesFromNodes).Append(" arbres étiquetés (natural=tree) posés à leur place et ").Append(treesFromGreen).Append(" semés dans les bois et parcs de la carte.\n");
             report.Append("Lieux de référence :\n").Append(string.Join("\n", refsReport.ToArray()));
@@ -2373,6 +2479,174 @@ namespace BalulaMoto.EditorTools
             return false;
         }
 
+        /// <summary>Saut-de-mouton forcé (sans tag bridge=* dans OpenStreetMap) : un tronçon de route nommée qui passe
+        /// près d'un point connu est construit en tablier surélevé avec rampes, comme un pont OSM.</summary>
+        private sealed class ForcedFlyover
+        {
+            public string Name;
+            public double Lat, Lon;
+            public float Radius;
+            public string RoadName; // sous-chaîne du nom normalisé de la rue
+        }
+
+        private sealed class ForcedZone
+        {
+            public Vector2 C;
+            public float R;
+            public string Road;
+            public string Name;
+        }
+
+        /// <summary>Sauts-de-mouton demandés par le créateur, absents d'OpenStreetMap (ou non vérifiables ici) :
+        /// le boulevard Lumumba passe en saut-de-mouton au-dessus du rond-point de l'Échangeur de Limete
+        /// (tour : 4,374389°S 15,345417°E, Wikipédia — coordonnées vérifiées dans locations_kinshasa.json).
+        /// Les deux sauts-de-mouton vers Kikwit ne sont pas dans cette liste : leurs positions ne sont connues
+        /// ni en coordonnées, ni par un tag OSM vérifiable — à ajouter ici quand le créateur les pointera sur la carte.</summary>
+        private static readonly ForcedFlyover[] ForcedFlyovers = new[]
+        {
+            new ForcedFlyover { Name = "Échangeur de Limete", Lat = -4.374389, Lon = 15.345417, Radius = 150f, RoadName = "lumumba" },
+        };
+
+        /// <summary>Vrai si le segment fait partie d'un saut-de-mouton forcé (route nommée passant près du point).</summary>
+        private static bool IsForcedFlyoverSegment(Vector2 a, Vector2 b, string roadName, List<ForcedZone> zones)
+        {
+            if (string.IsNullOrEmpty(roadName) || zones.Count == 0) return false;
+            string nn = TextUtil.Normalize(roadName);
+            foreach (ForcedZone z in zones)
+            {
+                if (!nn.Contains(z.Road)) continue;
+                if (SegDist(z.C, a, b) < z.R) return true;
+            }
+            return false;
+        }
+
+        /// <summary>Ajoute le tronçon forcé accumulé comme saut-de-mouton en attente de tablier (puis vide la liste).</summary>
+        private void FlushForcedRun(List<Vector2> run, float width, SurfaceKind surface, int rank, int lanes,
+                                   List<FlyoverWay> pending, ref int count, ref float length)
+        {
+            if (run.Count < 2) { run.Clear(); return; }
+            pending.Add(new FlyoverWay { Pts = new List<Vector2>(run), Width = width, Surface = surface, Rank = rank, Lanes = lanes });
+            count++;
+            for (int i = 1; i < run.Count; i++) length += Vector2.Distance(run[i - 1], run[i]);
+            run.Clear();
+        }
+
+        /// <summary>Nombre de voies sur la largeur d'une chaussée : tag lanes d'OpenStreetMap si présent,
+        /// sinon déduit de la largeur — boulevard 4 voies par bande, macadam 2 ou 1 voie par bande.</summary>
+        private static int LaneCount(float width, int lanesTag, bool oneway)
+        {
+            if (lanesTag > 0) return Mathf.Clamp(lanesTag, 1, 6);
+            if (!oneway && width >= 18f) return 8; // deux chaussées de 4 voies dans un seul tracé
+            if (width >= 10f) return 4;
+            if (oneway) return width >= 6.5f ? 2 : 1;
+            return 2;
+        }
+
+        /// <summary>Lignes blanches d'un morceau de chaussée (a → b, abscisse s0 en début de morceau) :
+        /// lignes de rive continues à 0,3 m du bord, séparateurs de voies en pointillés (3 m tous les 9 m).
+        /// Morceaux de 20 m au plus (brouillard calculé aux sommets, comme pour les chaussées).</summary>
+        private void MarkingPiece(MeshBatch mb, Vector2 a, Vector2 b, Vector2 dir, float width, int lanes, float yA, float yB, float s0)
+        {
+            Vector2 nrm = new Vector2(-dir.y, dir.x);
+            float hw = width * 0.5f;
+            float len = Vector2.Distance(a, b);
+            if (len < 0.05f) return;
+            int pieces = Mathf.Max(1, Mathf.CeilToInt(len / 20f));
+            for (int k = 0; k < pieces; k++)
+            {
+                float t0 = k / (float)pieces, t1 = (k + 1) / (float)pieces;
+                Vector2 p0 = Vector2.Lerp(a, b, t0), p1 = Vector2.Lerp(a, b, t1);
+                float y0 = Mathf.Lerp(yA, yB, t0), y1 = Mathf.Lerp(yA, yB, t1);
+                float sA = s0 + len * t0, sB = s0 + len * t1;
+                // Lignes de rive continues (0,15 m de large, à 0,3 m du bord)
+                foreach (float side in new[] { 1f, -1f })
+                {
+                    float off = side * (hw - 0.3f);
+                    mb.Quad(V3(p0 + nrm * (off + 0.075f), y0), V3(p1 + nrm * (off + 0.075f), y1),
+                            V3(p1 + nrm * (off - 0.075f), y1), V3(p0 + nrm * (off - 0.075f), y0));
+                }
+                // Séparateurs de voies en pointillés (3 m tous les 9 m)
+                for (int l = 1; l < lanes; l++)
+                {
+                    float off = -hw + l * (width / lanes);
+                    for (float d = Mathf.Floor(sA / 9f) * 9f; d < sB; d += 9f)
+                    {
+                        float ds = Mathf.Max(d, sA), de = Mathf.Min(d + 3f, sB);
+                        if (de - ds < 0.05f) continue;
+                        Vector2 q0 = a + dir * (ds - s0), q1 = a + dir * (de - s0);
+                        float yq0 = Mathf.Lerp(yA, yB, (ds - s0) / len), yq1 = Mathf.Lerp(yA, yB, (de - s0) / len);
+                        mb.Quad(V3(q0 + nrm * (off + 0.075f), yq0), V3(q1 + nrm * (off + 0.075f), yq1),
+                                V3(q1 + nrm * (off - 0.075f), yq1), V3(q0 + nrm * (off - 0.075f), yq0));
+                    }
+                }
+            }
+        }
+
+        /// <summary>Passage piéton (zébrures) au point p, dans la direction dir : bandes blanches de 0,5 m,
+        /// espacées de 0,5 m, longues de 3 m dans le sens de la route.</summary>
+        private void DrawCrosswalk(MeshBatch mb, Vector2 p, Vector2 dir, float width, float y)
+        {
+            Vector2 nrm = new Vector2(-dir.y, dir.x);
+            float hw = width * 0.5f;
+            for (float off = -hw + 0.25f; off + 0.5f <= hw - 0.25f; off += 1f)
+            {
+                Vector2 a0 = p - dir * 1.5f + nrm * off;
+                Vector2 b0 = p + dir * 1.5f + nrm * off;
+                Vector2 b1 = p + dir * 1.5f + nrm * (off + 0.5f);
+                Vector2 a1 = p - dir * 1.5f + nrm * (off + 0.5f);
+                mb.Quad(V3(a0, y), V3(b0, y), V3(b1, y), V3(a1, y));
+            }
+        }
+
+        /// <summary>Marquages blancs de toutes les chaussées goudronnées : lignes de rive, séparateurs de voies,
+        /// passages piétons aux carrefours (un par carrefour et par rue, espacés d'au moins 30 m).
+        /// Les bordures blanches et rouges au milieu des boulevards Lumumba et Sendwé (barrières posées en jeu)
+        /// ne sont pas touchées : les marquages restent sur la chaussée.</summary>
+        private void DrawRoadMarkings(List<ImportedRoad> axes, HashSet<long> junctions, Dictionary<string, MeshBatch> markings,
+                                     ref float markingKm, ref int crosswalkCount)
+        {
+            foreach (ImportedRoad axis in axes)
+            {
+                if (axis.flyover) continue; // tablier marqué dans BuildFlyovers
+                SurfaceKind s = (SurfaceKind)axis.surface;
+                if (axis.rank < 3 || (s != SurfaceKind.Goudron && s != SurfaceKind.GoudronDegrade)) continue;
+                float y = 0.03f + axis.rank * 0.004f + 0.005f;
+                float sAbs = 0f, lastCross = -100f;
+                Vector2 lastDir = Vector2.zero;
+                for (int i = 0; i < axis.pts.Count - 1; i++)
+                {
+                    Vector2 a = axis.pts[i], b = axis.pts[i + 1];
+                    float len = Vector2.Distance(a, b);
+                    if (len < 0.05f) continue;
+                    Vector2 dir = (b - a) / len;
+                    lastDir = dir;
+                    if (!InRange(a) && !InRange(b)) { sAbs += len; continue; }
+                    Vector2Int c = Cell((a + b) * 0.5f);
+                    MeshBatch mb = Batch(markings, c.x + "_" + c.y + "_marquage");
+                    MarkingPiece(mb, a, b, dir, axis.width, axis.lanes, y, y, sAbs);
+                    markingKm += len / 1000f;
+                    if (junctions.Contains(PointKey(a)) && sAbs - lastCross >= 30f)
+                    {
+                        DrawCrosswalk(mb, a, dir, axis.width, y);
+                        crosswalkCount++;
+                        lastCross = sAbs;
+                    }
+                    sAbs += len;
+                }
+                if (axis.pts.Count >= 2 && lastDir != Vector2.zero && junctions.Contains(PointKey(axis.pts[axis.pts.Count - 1])) && sAbs - lastCross >= 30f)
+                {
+                    Vector2 p = axis.pts[axis.pts.Count - 1];
+                    if (InRange(p))
+                    {
+                        Vector2Int c = Cell(p);
+                        MeshBatch mb = Batch(markings, c.x + "_" + c.y + "_marquage");
+                        DrawCrosswalk(mb, p, lastDir, axis.width, y);
+                        crosswalkCount++;
+                    }
+                }
+            }
+        }
+
         /// <summary>Un pont surélevé (saut-de-mouton) en attente de son tablier : la chaussée au sol est ignorée,
         /// le tablier est construit dans BuildFlyovers une fois les cours d'eau connus.</summary>
         private class FlyoverWay
@@ -2381,6 +2655,7 @@ namespace BalulaMoto.EditorTools
             public float Width;
             public SurfaceKind Surface;
             public int Rank;
+            public int Lanes;
         }
 
         private const float FlyoverDeck = 5.5f; // hauteur du tablier (dégagement de 4,5 m sous la poutre)
@@ -2426,7 +2701,7 @@ namespace BalulaMoto.EditorTools
         /// passe librement : la face extérieure du tablier s'arrête à 1 m sous le tablier, pas au sol.</summary>
         private void BuildFlyovers(List<FlyoverWay> flyovers, Dictionary<string, MeshBatch> roads,
                                    List<Vector4> bridgeSegs, List<float> bridgeHw, List<float> bridgeY, List<bool> bridgeFly,
-                                   ref int count, ref float length)
+                                   ref int count, ref float length, Dictionary<string, MeshBatch> markings, ref float markingKm)
         {
             foreach (FlyoverWay f in flyovers)
             {
@@ -2465,7 +2740,15 @@ namespace BalulaMoto.EditorTools
                         Vector2 p0 = Vector2.Lerp(a2, b2, k / (float)pieces), p1 = Vector2.Lerp(a2, b2, (k + 1) / (float)pieces);
                         float y0 = Mathf.Lerp(ha2, hb2, k / (float)pieces), y1 = Mathf.Lerp(ha2, hb2, (k + 1) / (float)pieces);
                         mb.Quad(V3(p0 + left, y0), V3(p1 + left, y1), V3(p1 - left, y1), V3(p0 - left, y0));
+                        // Marquages blancs du tablier (mêmes lignes que sur les chaussées au sol)
+                        if (f.Surface == SurfaceKind.Goudron || f.Surface == SurfaceKind.GoudronDegrade)
+                        {
+                            MeshBatch mmb = Batch(markings, c.x + "_" + c.y + "_marquage");
+                            MarkingPiece(mmb, p0, p1, dir, f.Width, f.Lanes, y0 + 0.005f, y1 + 0.005f,
+                                         Mathf.Max(0f, cum[i] - ext) + k * segLen / pieces);
+                        }
                     }
+                    if (f.Surface == SurfaceKind.Goudron || f.Surface == SurfaceKind.GoudronDegrade) markingKm += len / 1000f;
                 }
             }
         }

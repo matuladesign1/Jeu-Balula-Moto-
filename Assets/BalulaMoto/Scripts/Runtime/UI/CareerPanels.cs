@@ -57,6 +57,7 @@ namespace BalulaMoto.Runtime
             MissionSystem ms = s.Missions;
 
             List<MissionProgress> active = ms.Active();
+            UIKit.Card(list, "Votre argent : <b>" + Cdf.Format(s.Profile.argent) + "</b>", 70f, UIKit.Bg);
             ListCard.Header(list, "En cours (" + active.Count + "/" + MissionSystem.MaxActive + ")");
             if (active.Count == 0) UIKit.Card(list, UIKit.Colored("Aucune mission en cours. Choisissez-en une ci-dessous.", UIKit.TextDim), 70f, UIKit.Bg);
             foreach (MissionProgress p in active)
@@ -83,11 +84,15 @@ namespace BalulaMoto.Runtime
                 if (!available) text += "\n" + UIKit.Colored("Verrouillée : " + reason, UIKit.Red);
                 else if (mapIssue != null) text += "\n" + UIKit.Colored(mapIssue, new Color(1f, 0.6f, 0.2f));
                 string id = m.id;
-                ListCard.Make(list, text, 190f, "Accepter", UIKit.Accent, ok, () =>
+                ListCard.Make(list, text, 190f, "OK", UIKit.Green, ok, () =>
                 {
-                    string error;
-                    if (!s.Missions.Activate(id, out error)) ui.Toast(error);
-                    Refresh();
+                    string reward = Cdf.Format(Cdf.RoundTo(m.recompenseCdf * s.Db.Economy.facteurRemunerationMissions, 500)) + " + " + m.recompenseXp + " XP";
+                    ui.Ask("Accepter la mission ?", m.titre + "\nRécompense : " + reward, "OK", () =>
+                    {
+                        string error;
+                        if (!s.Missions.Activate(id, out error)) ui.Toast(error);
+                        Refresh();
+                    });
                 });
                 shown++;
             }

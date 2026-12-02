@@ -483,6 +483,8 @@ namespace BalulaMoto.Runtime
                 for (int t = 0; t < dirs.Count && made < want; t++)
                 {
                     Vector4 a = dirs[(startK + t) % dirs.Count], b = dirs[(startK + t + 1) % dirs.Count];
+                    // Pas de vendeurs sur les boulevards : un coin touchant un boulevard n'a pas d'étal
+                    if (IsBoulevardRoad((int)a.w) || IsBoulevardRoad((int)b.w)) continue;
                     Vector2 da = new Vector2(a.x, a.y), db = new Vector2(b.x, b.y);
                     float ang = Vector2.SignedAngle(da, db);
                     if (ang < 0f) ang += 360f;

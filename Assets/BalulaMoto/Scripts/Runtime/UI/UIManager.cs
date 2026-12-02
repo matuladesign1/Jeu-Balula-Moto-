@@ -15,6 +15,7 @@ namespace BalulaMoto.Runtime
         public HudView Hud;
 
         public MainMenuPanel MainMenu;
+        public SplashPanel Splash;
         public NewGamePanel NewGame;
         public PausePanel Pause;
         public SettingsPanel Settings;
@@ -82,6 +83,7 @@ namespace BalulaMoto.Runtime
             hudGo.SetActive(false);
 
             MainMenu = Add(new MainMenuPanel());
+            Splash = Add(new SplashPanel());
             NewGame = Add(new NewGamePanel());
             Pause = Add(new PausePanel());
             Settings = Add(new SettingsPanel());
@@ -171,6 +173,13 @@ namespace BalulaMoto.Runtime
         }
 
         public void ShowHud(bool show) { Hud.gameObject.SetActive(show); }
+
+        public void OpenSplash()
+        {
+            CloseAllModals();
+            ShowHud(false);
+            Open(Splash);
+        }
 
         public void ShowMainMenu()
         {

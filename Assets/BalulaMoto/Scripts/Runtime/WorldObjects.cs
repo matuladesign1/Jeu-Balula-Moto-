@@ -90,11 +90,35 @@ namespace BalulaMoto.Runtime
         private void OnEnable() { if (!All.Contains(this)) All.Add(this); }
         private void OnDisable() { All.Remove(this); }
 
-        public static ClientStop Create(Transform parent, PlaceRef place, bool shelter)
+        public static ClientStop Create(Transform parent, PlaceRef place, bool shelter, List<ImportedPath> walkPaths = null)
         {
             GameObject g = new GameObject("Arret_" + place.Name);
             g.transform.SetParent(parent, false);
-            g.transform.position = WorldGeo.ToWorld(place, 0f);
+            Vector3 pos = WorldGeo.ToWorld(place, 0f);
+            // L'arrêt est posé sur le trottoir le plus proche (jamais sur le macadam) : le nœud OpenStreetMap
+            // d'un arrêt est souvent au bord, parfois sur la chaussée. L'abri et les clients suivent : l'arrêt
+            // est orienté dos à la route, les clients attendent côté trottoir.
+            if (walkPaths != null)
+            {
+                Vector3 best = Vector3.zero;
+                float bestD = 15f * 15f;
+                bool found = false;
+                foreach (ImportedPath wp in walkPaths)
+                    foreach (Vector3 q in wp.points)
+                    {
+                        float d2 = (q.x - pos.x) * (q.x - pos.x) + (q.z - pos.z) * (q.z - pos.z);
+                        if (d2 < bestD) { bestD = d2; best = q; found = true; }
+                    }
+                if (found)
+                {
+                    Vector3 away = best - pos;
+                    away.y = 0f;
+                    if (away.sqrMagnitude > 0.25f)
+                        g.transform.rotation = Quaternion.LookRotation(away.normalized);
+                    pos = best;
+                }
+            }
+            g.transform.position = pos;
             ClientStop s = g.AddComponent<ClientStop>();
             s.Place = place;
             s.Timer = Random.Range(1f, 8f);

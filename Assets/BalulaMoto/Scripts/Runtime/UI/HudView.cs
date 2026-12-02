@@ -106,7 +106,7 @@ namespace BalulaMoto.Runtime
         private void BuildTopRight(RectTransform root)
         {
             RoundButton(root, "II", new Vector2(1f, 1f), new Vector2(-20f, -20f), 110f, UIKit.Dark, 46, () => ui.OpenPause());
-            RoundButton(root, "Missions", new Vector2(1f, 1f), new Vector2(-140f, -26f), 98f, UIKit.Dark, 20, () => ui.OpenMissions());
+            RoundButton(root, "Missions", new Vector2(1f, 1f), new Vector2(-146f, -20f), 120f, UIKit.Green, 22, () => ui.OpenMissions());
             RoundButton(root, "Caméra", new Vector2(1f, 1f), new Vector2(-250f, -26f), 98f, UIKit.Dark, 20, () => { if (G != null) G.CycleCamera(); });
             RoundButton(root, "Carte", new Vector2(1f, 1f), new Vector2(-360f, -26f), 98f, new Color(0.05f, 0.35f, 0.7f, 0.85f), 22, () => ui.OpenMap());
             // Mini-carte sous les boutons (touchez-la pour ouvrir la carte complète)

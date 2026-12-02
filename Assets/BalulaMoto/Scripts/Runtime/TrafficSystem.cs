@@ -1,6 +1,7 @@
 // BALULA MOTO — circulation : trajets, véhicules PNJ (taxis, minibus, bus, camions, motos), piétons,
 // densité selon l'heure, pannes, embouteillages, poursuite et escorte de police scénarisées.
 using System.Collections.Generic;
+using BalulaMoto.Core;
 using UnityEngine;
 
 namespace BalulaMoto.Runtime
@@ -81,8 +82,14 @@ namespace BalulaMoto.Runtime
 
         public float ClosestS(Vector3 p)
         {
+            return ClosestS(p, 1f);
+        }
+
+        /// <summary>Abscisse du point le plus proche, échantillonnée tous les « step » mètres (destinations IA).</summary>
+        public float ClosestS(Vector3 p, float step)
+        {
             float best = 0f, bestD = float.MaxValue;
-            for (float s = 0f; s < Length; s += 1f)
+            for (float s = 0f; s < Length; s += step)
             {
                 float d = (PositionAt(s) - p).sqrMagnitude;
                 if (d < bestD) { bestD = d; best = s; }
@@ -146,6 +153,12 @@ namespace BalulaMoto.Runtime
         // Taxis et bus : arrêt aux arrêts pour prendre et déposer des clients
         public float Dwell, StopCooldown, Side, ServiceTarget = -1f;
         public bool WillStop, Dwelling;
+        // Destination de la course en cours : le véhicule roule vers elle, s'y arrête, dépose ses clients,
+        // puis choisit la suivante. Sans graphe routier, seules les destinations de sa propre boucle sont joignables.
+        // DestS : -1 = à assigner, -2 = aucune destination joignable sur cette boucle.
+        public PlaceRef Destination;
+        public float DestS = -1f;
+        public bool DestArrived;
         private float wheelSpin;
         private int brakeShown = -1;
 
@@ -292,7 +305,111 @@ namespace BalulaMoto.Runtime
                 g.transform.rotation = Quaternion.LookRotation(path.DirectionAt(s));
             }
             Vehicles.Add(v);
+            AssignDestination(v);
             return v;
+        }
+
+        /// <summary>Catégories de lieux où chaque type de véhicule peut aller : les camions livrent aux marchés,
+        /// gares et stations ; les taxis, bus et motos-taxis desservent les arrêts et les lieux de référence ;
+        /// les voitures privées vont aux quartiers, commerces et lieux de visite.</summary>
+        private static bool DestinationFits(AIVehicleType t, PlaceRef p)
+        {
+            string c = p.Category ?? "";
+            switch (t)
+            {
+                case AIVehicleType.CamionRemorque:
+                case AIVehicleType.CamionCiterne:
+                    return c == "marche" || c == "gare" || c == "commerce" || c == "carburant" || c == "quartier";
+                case AIVehicleType.TaxiJaune:
+                case AIVehicleType.MinibusJaune:
+                case AIVehicleType.MinibusBlanc:
+                case AIVehicleType.BusTransco:
+                case AIVehicleType.MotoTaxi:
+                case AIVehicleType.TricycleTaxi:
+                    return c == "arret" || c == "marche" || c == "gare" || c == "tourisme" || c == "eglise" ||
+                           c == "ecole" || c == "sante" || c == "commerce" || c == "quartier" || c == "repere";
+                default:
+                    return c == "quartier" || c == "commerce" || c == "marche" || c == "tourisme" ||
+                           c == "eglise" || c == "ecole" || c == "repere" || c == "arret";
+            }
+        }
+
+        /// <summary>Choisit une vraie destination pour le véhicule : un lieu de référence (arrêt, marché, gare,
+        /// station, quartier, monument...) situé au bord de sa boucle, devant lui. Le véhicule y roule, s'y arrête,
+        /// dépose ses clients, puis choisit la suivante. Sans graphe routier, un véhicule ne peut rejoindre que
+        /// les lieux de sa propre boucle : les destinations sont donc toujours des lieux que sa boucle dessert.</summary>
+        private void AssignDestination(AIVehicle v)
+        {
+            v.Destination = null;
+            v.DestS = -2f;
+            v.DestArrived = false;
+            if (v.Path == null || v.Path.Length < 60f) return;
+            BalulaGame g = BalulaGame.Instance;
+            if (g == null || g.World == null || g.World.Places == null || g.World.Places.Count == 0) return;
+            List<PlaceRef> places = g.World.Places;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                PlaceRef best = null;
+                float bestS = 0f, bestScore = 0f;
+                for (int attempt = 0; attempt < 12; attempt++)
+                {
+                    PlaceRef p = places[Random.Range(0, places.Count)];
+                    if (p == null) continue;
+                    if (pass == 0 && !DestinationFits(v.Type, p)) continue;
+                    Vector3 wp = WorldGeo.ToWorld(p, 0f);
+                    float s = v.Path.ClosestS(wp, 4f);
+                    float d2 = (v.Path.PositionAt(s) - wp).sqrMagnitude;
+                    if (d2 > (pass == 0 ? 30f * 30f : 60f * 60f)) continue;
+                    float ds = Mathf.Repeat(s - v.S, v.Path.Length);
+                    if (ds < 80f || ds > v.Path.Length - 80f) continue;
+                    float score = Mathf.Max(1, p.Weight) * Random.Range(0.5f, 1.5f);
+                    if (best == null || score > bestScore) { best = p; bestS = s; bestScore = score; }
+                }
+                if (best != null)
+                {
+                    v.Destination = best;
+                    v.DestS = bestS;
+                    return;
+                }
+            }
+        }
+
+        /// <summary>Course du véhicule vers sa destination : ralentissement à l'approche, arrêt avec feux de détresse
+        /// et rangement sur le côté, descente des clients (et montée de ceux qui attendent là), puis choix de la
+        /// destination suivante. Le véhicule suit toujours sa boucle : il ne fait jamais demi-tour en limite de carte
+        /// pour une destination — il continue sa boucle jusqu'à la destination suivante sur celle-ci.</summary>
+        private float ServeDestination(AIVehicle v, float target, float dt)
+        {
+            if (v.DestArrived)
+            {
+                // Arrêt à destination : les taxis et bus voient leur Dwell compté par ServeStops ; pour les autres, on compte ici
+                if (!v.TakesClients)
+                {
+                    v.Dwell -= dt;
+                    if (v.Dwell <= 0f) { v.Dwelling = false; v.DestArrived = false; AssignDestination(v); }
+                }
+                else if (v.Dwell <= 0f) { v.DestArrived = false; AssignDestination(v); }
+                return 0f;
+            }
+            if (v.DestS == -1f) { AssignDestination(v); return target; }
+            if (v.DestS < 0f) return target; // -2 : aucune destination joignable sur cette boucle
+            float ds = Mathf.Repeat(v.DestS - v.S, v.Path.Length);
+            if (ds > 60f) return target;
+            target = Mathf.Min(target, Mathf.Max(0.6f, (ds - 1.5f) * 0.6f));
+            if (ds < 3f)
+            {
+                target = 0f;
+                if (v.Speed < 0.5f)
+                {
+                    v.Dwell = v.Type == AIVehicleType.BusTransco ? Random.Range(8f, 14f) : Random.Range(4f, 9f);
+                    v.Dwelling = true;
+                    v.DestArrived = true;
+                    v.DestS = -1f; // destination consommée : la suivante est choisie à la fin de l'arrêt
+                    if (v.TakesClients && CrowdSystem.Instance != null)
+                        CrowdSystem.Instance.Board(v.transform.position, v.Type == AIVehicleType.BusTransco ? Random.Range(3, 7) : (v.Type == AIVehicleType.MotoTaxi ? 1 : Random.Range(1, 4)));
+                }
+            }
+            return target;
         }
 
         public void Despawn(AIVehicle v)
@@ -625,6 +742,12 @@ namespace BalulaMoto.Runtime
                     float before = target;
                     target = ServeStops(v, target, dt);
                     stopping = v.Dwelling || (v.WillStop && target < before);
+                }
+                if (!v.Special && !v.BrokenDown)
+                {
+                    float beforeD = target;
+                    target = ServeDestination(v, target, dt);
+                    stopping = stopping || v.DestArrived || target < beforeD;
                 }
                 // Le véhicule se range sur le côté droit pendant l'arrêt : les autres peuvent passer
                 v.Side = Mathf.MoveTowards(v.Side, stopping ? 2.6f : 0f, dt * 1.6f);

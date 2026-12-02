@@ -78,7 +78,7 @@ namespace BalulaMoto.Runtime
 
         private void Start()
         {
-            UI.ShowMainMenu();
+            UI.OpenSplash();
             if (Db.Vehicles.Count == 0) UI.Toast("Données introuvables : vérifiez le dossier Resources/BalulaData.");
         }
 

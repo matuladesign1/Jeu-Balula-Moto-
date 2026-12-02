@@ -463,6 +463,25 @@ namespace BalulaMoto.Runtime
                                    "Carburant : " + v.carburantL.ToString("0.0") + " / " + st.TankL.ToString("0") + " L · Valeur de revente estimée : " + Cdf.Format(S.Garage.SellPrice(v)), 84f, UIKit.Bg);
             UIKit.Card(detailList, "Performances actuelles (usure et améliorations comprises) : " + st.MaxSpeedKmh.ToString("0") + " km/h · 0-50 en " + st.Accel0To50s.ToString("0.0") + " s · freinage " +
                                    st.BrakeDecel.ToString("0.0") + " m/s² · " + st.ConsumptionL100.ToString("0.0") + " L/100 km · confort " + VehicleStatsCalculator.Grade(st.Comfort01) + " · stabilité " + VehicleStatsCalculator.Grade(st.Stability01), 84f, UIKit.Bg);
+            // Jauges style GTA : Accélération, Vitesse max, Maniabilité, Adhérence.
+            Image statsBox = UIKit.Box(detailList, "Jauges", UIKit.Bg);
+            UIKit.Size(statsBox, 250f);
+            Text statValue;
+            RectTransform statFill;
+            MenuStyle.StatRow(statsBox.transform, "Accélération", 12, out statValue, out statFill);
+            float accel01 = Mathf.Clamp01((14f - st.Accel0To50s) / 11f);
+            statValue.text = Mathf.RoundToInt(accel01 * 100f) + " %";
+            UIKit.SetBar(statFill, accel01);
+            MenuStyle.StatRow(statsBox.transform, "Vitesse max", 68, out statValue, out statFill);
+            statValue.text = st.MaxSpeedKmh.ToString("0") + " KM/H";
+            UIKit.SetBar(statFill, st.MaxSpeedKmh / 180f);
+            MenuStyle.StatRow(statsBox.transform, "Maniabilité", 124, out statValue, out statFill);
+            statValue.text = Mathf.RoundToInt(st.Stability01 * 100f) + " %";
+            UIKit.SetBar(statFill, st.Stability01);
+            MenuStyle.StatRow(statsBox.transform, "Adhérence", 180, out statValue, out statFill);
+            float grip01 = Mathf.Clamp01(st.Grip / 1.5f);
+            statValue.text = Mathf.RoundToInt(grip01 * 100f) + " %";
+            UIKit.SetBar(statFill, grip01);
             List<string> w = VehicleWear.Warnings(v, eco);
             if (w.Count > 0) UIKit.Card(detailList, UIKit.Colored("À surveiller : " + string.Join(" · ", w.ToArray()), new Color(1f, 0.55f, 0.45f)), 70f, UIKit.Bg);
             StringBuilder up = new StringBuilder("Améliorations : ");
